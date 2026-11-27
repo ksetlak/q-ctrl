@@ -41,6 +41,7 @@ Rename the file to `qctrl`, make it executable, and put it in a folder on your P
 ```bash
 # macOS (Apple Silicon)
 chmod +x qctrl-macos-aarch64
+xattr -d com.apple.quarantine qctrl-macos-aarch64
 mv qctrl-macos-aarch64 ~/.local/bin/qctrl
 
 # Linux (x86_64)
@@ -50,7 +51,7 @@ mv qctrl-linux-x86_64 ~/.local/bin/qctrl
 
 On Windows, rename the file to `qctrl.exe` and put it in a folder on your PATH.
 
-> **macOS note:** Gatekeeper will warn on first launch because the binary is unsigned. Right-click → Open → Open to bypass it once.
+> **macOS note:** The binary is unsigned, so Gatekeeper blocks a file downloaded in a browser with "Apple could not verify…" and offers only Done or Move to Bin. Right-click → Open and System Settings → Privacy & Security → Open Anyway don't get past this on current macOS (tested on macOS 26), because the file is a bare binary and not an app. Run the `xattr` line above once to remove the download flag. It prints an error if the flag isn't there, which is harmless. A file fetched with `curl` doesn't have the flag.
 
 ## Usage
 
