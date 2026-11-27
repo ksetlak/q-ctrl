@@ -20,13 +20,13 @@ The choice of language and UI framework is the foundational decision that all ot
 
 ## Decision
 
-**Rust** as the implementation language, **Slint** as the UI framework, using Slint's native backend.
+**Rust** as the implementation language, **Slint** as the UI framework, using Slint's default winit backend.
 
 ## Alternatives Considered
 
 | Alternative | Pros | Cons | Why Rejected |
 |-------------|------|------|--------------|
-| **Rust + Slint (chosen)** | Single binary, no runtime; cross-platform; native feel via OS renderer; strong frontmatter crates (`gray_matter`); large AI training corpus for Rust | New language and framework for the operator; Slint's Rust API is less documented than its C++ API | *Selected* |
+| **Rust + Slint (chosen)** | Single binary, no runtime; cross-platform; Slint's own renderer; strong frontmatter crates (`gray_matter`); large AI training corpus for Rust | New language and framework for the operator; Slint's Rust API is less documented than its C++ API | *Selected* |
 | **Rust + egui** | Immediate-mode, simple mental model, very well AI-trained | Software renderer by default — does not feel native; less polished on macOS | Rejected — native feel is a stated requirement |
 | **Go + Fyne** | Single binary, cross-platform, simpler than Rust | Smaller AI training corpus for Fyne; less control over native rendering; GC pauses | Rejected — Rust has stronger crate ecosystem for this use case |
 | **Python + PyQt / Tkinter** | Fast to prototype, large AI corpus | Not a single binary without heavy bundling (PyInstaller etc.); dependency management fragile | Rejected — single binary is a hard requirement |
@@ -39,7 +39,7 @@ The choice of language and UI framework is the foundational decision that all ot
 
 - Single binary: user downloads one file, runs it. No `npm install`, no Python venv, no system packages.
 - Rust's ownership model and type system mean the AI is forced to be explicit about state — harder to write subtle data-corruption bugs against Markdown files.
-- Slint's native backend delegates rendering to the OS: CoreGraphics on macOS, GTK on Linux. Dark/light mode, accessibility, and system fonts come for free.
+- Slint runs on its winit backend on both platforms (`Cargo.lock` has no GTK or Qt crates). Slint draws its own widgets, so rendering is not delegated to the OS, and native file dialogs are not included. Whether that still satisfies the "feel native" requirement is not reassessed here; see SB-024 and SB-029.
 - `gray_matter` and `serde_yaml` crates handle frontmatter parsing; well-maintained and cross-platform.
 - `notify` crate provides filesystem watching on both platforms with a unified API.
 
@@ -61,8 +61,8 @@ The choice of language and UI framework is the foundational decision that all ot
 
 ## Related Decisions
 
-- ADR-0002 (planned): frontmatter parsing library choice.
-- ADR-0003 (planned): filesystem watching strategy.
+- ADR-0002: Distribution — standalone binary. It took the number first reserved here for a frontmatter parsing ADR, which was never written.
+- ADR-0003: Filesystem watching strategy (DRAFT).
 
 ---
 
@@ -71,3 +71,5 @@ The choice of language and UI framework is the foundational decision that all ot
 | Date | Author | Change | Version |
 |------|--------|--------|---------|
 | 2026-07-31 | Krzysiek | Initial — ACCEPTED | 1.0 |
+| 2026-11-27 | Krzysiek | Updated Related Decisions: ADR-0002 is now the distribution ADR, and ADR-0003 is a draft. The decision itself is unchanged. | 1.1 |
+| 2026-11-27 | Krzysiek | Corrected the Slint backend claim: it is winit, not GTK or CoreGraphics, and Slint draws its own widgets. The decision to use Rust and Slint is unchanged. | 1.2 |
