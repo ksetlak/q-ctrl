@@ -2,7 +2,7 @@
 
 **Status**: ACCEPTED  
 **Date**: 2026-08-25  
-**Deciders**: Krzysiek
+**Deciders**: Krzysiek Setlak (@ksetlak)
 
 ---
 
