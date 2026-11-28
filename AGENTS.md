@@ -42,7 +42,7 @@ Before adding any new dependency, verify it is appropriate for this project's co
 
 - **Language**: Rust. All application code is Rust. No exceptions.
 - **UI framework**: Slint. All UI is defined in `.slint` files. No alternative UI frameworks.
-- **App source lives in `qctrl/`** (standard Cargo workspace at the repo root). The compiled binary lands at the repo root as `qctrl-app`.
+- **App source lives in `qctrl/`** (standard Cargo workspace at the repo root). The compiled binary lands at the repo root as `qctrl-app` (`qctrl-app.exe` on Windows), for both debug and release builds. Only the binaries published on GitHub Releases are named `qctrl-macos-aarch64`, `qctrl-linux-x86_64`, and `qctrl.exe`.
 - **Binary is never committed**. It is built locally via `just build` / `just release`, or downloaded from GitHub Releases.
 - **Project root**: the folder the app is started from (the working directory), as in `git`. All file paths (`backlog/items/`, `backlog/archive/`, etc.) are resolved relative to it, never relative to the binary's location. See ADR-0002.
 - **No database**. All state is read from and written to Markdown files with YAML frontmatter in `backlog/items/` and `backlog/archive/`. Do not introduce SQLite or any other storage layer without an ADR.

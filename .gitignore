@@ -9,6 +9,10 @@ backlog/private/
 # Q-CTRL compiled binary (platform-specific, not committed)
 qctrl-app
 qctrl-app.exe
+/qctrl-macos-*
+/qctrl-linux-*
+/qctrl.exe
+
 
 # Debug log written by `just run`
 qctrl-debug.log

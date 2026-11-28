@@ -34,7 +34,7 @@ Download the latest binary for your platform from the [Releases](../../releases)
 |----------|------|
 | macOS (Apple Silicon) | `qctrl-macos-aarch64` |
 | Linux (x86_64) | `qctrl-linux-x86_64` |
-| Windows (x86_64) | `qctrl-windows-x86_64.exe` (not published yet) |
+| Windows (x86_64) | `qctrl.exe` (not published yet) |
 
 Rename the file to `qctrl`, make it executable, and put it in a folder on your PATH, such as `~/.local/bin` or `/usr/local/bin`:
 
@@ -49,7 +49,7 @@ chmod +x qctrl-linux-x86_64
 mv qctrl-linux-x86_64 ~/.local/bin/qctrl
 ```
 
-On Windows, rename the file to `qctrl.exe` and put it in a folder on your PATH.
+On Windows, the file is already named `qctrl.exe`. Put it in a folder on your PATH.
 
 > **macOS note:** The binary is unsigned, so Gatekeeper blocks a file downloaded in a browser with "Apple could not verify…" and offers only Done or Move to Bin. Right-click → Open and System Settings → Privacy & Security → Open Anyway don't get past this on current macOS (tested on macOS 26), because the file is a bare binary and not an app. Run the `xattr` line above once to remove the download flag. It prints an error if the flag isn't there, which is harmless. A file fetched with `curl` doesn't have the flag.
 
@@ -78,7 +78,9 @@ just release     # release build → same
 just run         # build + launch immediately
 ```
 
-The compiled binary lands at the repo root as `qctrl-app`. The `-app` suffix keeps it apart from the `qctrl/` source folder, and it only applies here. To use your build with another Scaffold project, copy it to a folder on your PATH as `qctrl`, then run `qctrl` from that project's root.
+The compiled binary lands at the repo root as `qctrl-app`. The `-app` suffix keeps it apart from the `qctrl/` source folder, and it only applies here.
+
+On Windows, run `just` from Git Bash. Local builds land as `qctrl-app.exe`. This has not been tested on Windows yet. To use your build with another Scaffold project, copy it to a folder on your PATH as `qctrl`, then run `qctrl` from that project's root.
 
 ---
 

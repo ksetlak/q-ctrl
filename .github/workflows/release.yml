@@ -32,7 +32,7 @@ jobs:
             asset: qctrl-linux-x86_64
           # Windows comes once the two above work:
           # - os: windows-2022
-          #   asset: qctrl-windows-x86_64.exe
+          #   asset: qctrl.exe
 
     steps:
       - uses: actions/checkout@v4
@@ -64,7 +64,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp qctrl/target/release/qctrl "dist/${{ matrix.asset }}"
+          bin=qctrl
+          if [ "$RUNNER_OS" = "Windows" ]; then bin=qctrl.exe; fi
+          cp "qctrl/target/release/$bin" "dist/${{ matrix.asset }}"
 
       - uses: actions/upload-artifact@v4
         with:

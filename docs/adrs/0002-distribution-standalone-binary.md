@@ -16,7 +16,7 @@ The project is in early development with a single operator and no dedicated buil
 
 ## Decision
 
-Distribute Q-CTRL as a single standalone binary per platform (`qctrl-macos-aarch64`, `qctrl-linux-x86_64`, `qctrl-windows-x86_64.exe`), published to GitHub Releases on each tagged version.
+Distribute Q-CTRL as a single standalone binary per platform (`qctrl-macos-aarch64`, `qctrl-linux-x86_64`, `qctrl.exe`), published to GitHub Releases on each tagged version.
 
 This is chosen over bundled formats (`.app`, AppImage, `.msi`) because the current audience is developers who can handle a bare binary, the tooling cost of proper bundles is disproportionate for an early-stage tool, and a bare binary is strictly simpler to produce, test, and consume. The accepted trade-off is Gatekeeper/SmartScreen friction on first run on macOS and Windows. On macOS, a bare binary downloaded in a browser is blocked with only Done and Move to Bin as choices. Right-click → Open and System Settings → Privacy & Security → Open Anyway do not get past this (tested on macOS 26.7 with the v0.1.0-rc1 build), because the file is not an app. Technical users get past it once by removing the download flag with `xattr -d com.apple.quarantine <file>`. The Windows SmartScreen workaround has not been tested.
 
@@ -69,3 +69,4 @@ Builds for all three platforms are automated via GitHub Actions on `git tag` pus
 |------|--------|--------|---------|
 | 2026-08-25 | Krzysiek | Initial draft | 1.0 |
 | 2026-11-27 | Krzysiek | Corrected the macOS first-run workaround: right-click → Open does not work for a downloaded bare binary, so the `xattr` command replaces it. The decision itself is unchanged. | 1.1 |
+| 2026-11-28 | Krzysiek | The Windows file is now named `qctrl.exe`, with no platform suffix, so it needs no renaming. The decision itself is unchanged. | 1.2 |
