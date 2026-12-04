@@ -8,11 +8,11 @@
 
 ## Context
 
-Ticket files are Q-CTRL's only state. The board loads them once at launch and reloads only after its own actions (new item, reorder, edit). Agents, scripts, and text editors also change these files while the board is open, for example when an agent sets a ticket to `IN_PROGRESS`. The board then shows stale data until the app is restarted. `backlog/spec.md` says the app should watch `backlog/items/` and hot-reload. ADR-0001 names the `notify` crate and reserved this ADR for the strategy. SB-028 implements it.
+Ticket files are Q-CTRL's only state. The board loads them once at launch and reloads only after its own actions (new item, reorder, edit). Agents, scripts, and text editors also change these files while the board is open, for example when an agent sets a ticket to `IN_PROGRESS`. The board then shows stale data until the app is restarted. `backlog/spec.md` says the app should watch `backlog/items/` and hot-reload. ADR-0001 names the `notify` crate. SB-028 implements it.
 
 Constraints:
 
-- One binary for macOS and Linux, with no system libraries beyond what the OS ships.
+- One binary for macOS and Linux, with no system libraries beyond what ADR-0004's supported range already requires (`fontconfig` and glibc 2.35 or newer on Linux).
 - Slint allows UI changes only on its event loop thread.
 - Editors often save through a temporary file and a rename. Agents often change several files within a second.
 - The app's own writes trigger events too, so the strategy must not loop or flicker.
@@ -72,7 +72,8 @@ Details:
 
 ## Related Decisions
 
-- ADR-0001: App stack. It names `notify` and reserved this ADR.
+- ADR-0001: App stack. It names `notify`.
+- ADR-0004: Folder picker and supported platforms. It sets the supported range this ADR's constraint refers to.
 - ADR-0002: Distribution. The single-binary constraint applies to any watcher dependency.
 - SB-028: the ticket that implements this.
 
@@ -83,3 +84,4 @@ Details:
 | Date | Author | Change | Version |
 |------|--------|--------|---------|
 | 2026-11-27 | Krzysiek (draft prepared with AI assistance) | Initial draft | 1.0 |
+| 2026-12-04 | Krzysiek (draft prepared with AI assistance) | Corrected the "no system libraries" constraint to point to ADR-0004's supported range. Removed the claim that ADR-0001 reserved this ADR, which ADR-0001 doesn't say. The decision is unchanged. | 1.1 |

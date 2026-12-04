@@ -38,3 +38,4 @@ Leave superseded ADRs in place — they are the historical record. Update their 
 | [0001](./0001-app-stack-rust-slint.md) | App stack — Rust + Slint | ACCEPTED |
 | [0002](./0002-distribution-standalone-binary.md) | Distribution — standalone binary | ACCEPTED |
 | [0003](./0003-filesystem-watching-strategy.md) | Filesystem watching strategy | DRAFT |
+| [0004](./0004-folder-picker-and-supported-platforms.md) | Folder picker and supported platforms | ACCEPTED |
