@@ -60,6 +60,18 @@ jobs:
         working-directory: qctrl
         run: cargo build --release --locked
 
+      # SPIKE (throwaway branch, SB-024 check 2). Do not merge.
+      - name: Inspect what the Linux binary needs
+        if: runner.os == 'Linux'
+        working-directory: qctrl
+        run: |
+          echo "== needed libraries"
+          readelf -d target/release/qctrl | grep NEEDED
+          echo "== needed libraries that mention dbus, wayland, xkb, X11 or gtk (expected: none)"
+          readelf -d target/release/qctrl | grep NEEDED | grep -i -E "dbus|wayland|xkb|x11|gtk" || echo none
+          echo "== highest glibc symbol"
+          objdump -T target/release/qctrl | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1
+
       - name: Name the binary
         shell: bash
         run: |

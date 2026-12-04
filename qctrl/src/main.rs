@@ -69,6 +69,12 @@ fn resolve_project_key(answers_path: &std::path::Path, tickets: &[Ticket]) -> St
 }
 
 fn main() {
+    // SPIKE (throwaway branch, SB-024 check 2): makes sure rfd is really linked.
+    // Never runs unless the variable is set. Do not merge.
+    if std::env::var_os("QCTRL_RFD_SPIKE").is_some() {
+        let _ = rfd::FileDialog::new().pick_folder();
+    }
+
     let root = project_root();
 
     // Logs go to qctrl-debug.log in the project root (gitignored), but only
