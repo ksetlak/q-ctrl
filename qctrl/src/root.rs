@@ -26,14 +26,15 @@ pub fn not_a_project_message(folder: &Path) -> String {
 }
 
 /// What the folder picker reports back.
+///
+/// There is no "no dialog available" case: the dialog library cannot tell a
+/// failed dialog from a cancelled one (ADR-0004), so both are `Cancelled`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickOutcome {
     /// The user chose a folder.
     Chosen(PathBuf),
-    /// The user closed the dialog without choosing.
+    /// Nothing was chosen: the dialog was cancelled or could not be shown.
     Cancelled,
-    /// No folder dialog can be shown here. Holds a one-line reason.
-    NoDialog(String),
 }
 
 /// What the user decides after a chosen folder turned out not to be a project.
@@ -54,10 +55,14 @@ pub trait RootPrompts {
     fn folder_is_not_a_project(&mut self, folder: &Path, message: &str) -> BadFolderChoice;
 }
 
-/// Exit code for a deliberate, clean quit (cancelled or quit from the dialog).
+/// Exit code for a deliberate, clean quit (nothing chosen, or quit from the
+/// message view).
 pub const EXIT_CLEAN: i32 = 0;
-/// Exit code when no folder dialog is available.
-pub const EXIT_NO_DIALOG: i32 = 1;
+
+/// The one line printed on stderr when no folder was chosen (ADR-0004,
+/// Decision 2). Informational, not an error: a cancel and a dialog that could
+/// not be shown look the same.
+pub const NO_FOLDER_CHOSEN_MESSAGE: &str = "qctrl: no folder chosen, exiting.";
 
 /// The result of resolving the project root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,10 +89,10 @@ pub fn resolve_root(working_dir: std::io::Result<PathBuf>, prompts: &mut dyn Roo
     loop {
         match prompts.pick_folder() {
             PickOutcome::Cancelled => {
-                return RootOutcome::Quit { code: EXIT_CLEAN, message: None };
-            }
-            PickOutcome::NoDialog(reason) => {
-                return RootOutcome::Quit { code: EXIT_NO_DIALOG, message: Some(reason) };
+                return RootOutcome::Quit {
+                    code: EXIT_CLEAN,
+                    message: Some(NO_FOLDER_CHOSEN_MESSAGE.to_string()),
+                };
             }
             PickOutcome::Chosen(folder) => {
                 if is_project(&folder) {
@@ -230,6 +235,11 @@ mod tests {
         }
     }
 
+    /// The outcome when the picker ends with nothing chosen.
+    fn nothing_chosen_quit() -> RootOutcome {
+        RootOutcome::Quit { code: EXIT_CLEAN, message: Some(NO_FOLDER_CHOSEN_MESSAGE.to_string()) }
+    }
+
     fn make_project(name: &str) -> PathBuf {
         let dir = temp_dir(name);
         fs::create_dir_all(dir.join("backlog").join("items")).unwrap();
@@ -264,7 +274,7 @@ mod tests {
         fs::create_dir_all(&sub).unwrap();
         let mut prompts = FakePrompts::new(vec![PickOutcome::Cancelled], vec![]);
         let outcome = resolve_root(Ok(sub), &mut prompts);
-        assert_eq!(outcome, RootOutcome::Quit { code: EXIT_CLEAN, message: None });
+        assert_eq!(outcome, nothing_chosen_quit());
         assert_eq!(prompts.pick_calls, 1);
     }
 
@@ -279,26 +289,49 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_the_picker_quits_cleanly_and_quietly() {
+    fn cancelling_the_picker_exits_zero_with_the_one_line_message() {
         let cwd = temp_dir("resolve-cancel");
         let mut prompts = FakePrompts::new(vec![PickOutcome::Cancelled], vec![]);
+        let outcome = resolve_root(Ok(cwd), &mut prompts);
+        match outcome {
+            RootOutcome::Quit { code, message } => {
+                assert_eq!(code, 0);
+                assert_eq!(message.as_deref(), Some(NO_FOLDER_CHOSEN_MESSAGE));
+            }
+            other => panic!("expected a quit, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn the_no_folder_message_is_exactly_one_informational_line() {
+        let msg = NO_FOLDER_CHOSEN_MESSAGE;
+        assert!(!msg.is_empty());
+        assert!(!msg.contains('\n') && !msg.contains('\r'));
+        assert_eq!(msg, msg.trim());
+        assert_eq!(msg, "qctrl: no folder chosen, exiting.");
+        // Not worded as an error.
+        assert!(!msg.to_lowercase().contains("error"));
+        assert!(!msg.to_lowercase().contains("fail"));
+    }
+
+    #[test]
+    fn quitting_from_the_bad_folder_step_exits_zero_without_the_message() {
+        let cwd = temp_dir("resolve-bad-quit-silent-cwd");
+        let bad = temp_dir("resolve-bad-quit-silent-folder");
+        let mut prompts = FakePrompts::new(
+            vec![PickOutcome::Chosen(bad)],
+            vec![BadFolderChoice::Quit],
+        );
         let outcome = resolve_root(Ok(cwd), &mut prompts);
         assert_eq!(outcome, RootOutcome::Quit { code: 0, message: None });
     }
 
     #[test]
-    fn no_dialog_quits_with_a_failure_code_and_one_line() {
-        let cwd = temp_dir("resolve-no-dialog");
-        let reason = "no folder dialog is available".to_string();
-        let mut prompts = FakePrompts::new(vec![PickOutcome::NoDialog(reason.clone())], vec![]);
-        let outcome = resolve_root(Ok(cwd), &mut prompts);
-        match outcome {
-            RootOutcome::Quit { code, message } => {
-                assert_ne!(code, 0);
-                assert_eq!(message, Some(reason));
-            }
-            other => panic!("expected a quit, got {:?}", other),
-        }
+    fn an_unreadable_working_directory_then_cancel_exits_zero_with_the_message() {
+        let err = std::io::Error::new(std::io::ErrorKind::NotFound, "gone");
+        let mut prompts = FakePrompts::new(vec![PickOutcome::Cancelled], vec![]);
+        let outcome = resolve_root(Err(err), &mut prompts);
+        assert_eq!(outcome, nothing_chosen_quit());
     }
 
     #[test]
@@ -352,7 +385,7 @@ mod tests {
             vec![BadFolderChoice::PickAgain],
         );
         let outcome = resolve_root(Ok(cwd), &mut prompts);
-        assert_eq!(outcome, RootOutcome::Quit { code: EXIT_CLEAN, message: None });
+        assert_eq!(outcome, nothing_chosen_quit());
         assert_eq!(prompts.pick_calls, 2);
     }
 

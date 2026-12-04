@@ -458,6 +458,56 @@ component DragGhost inherits Rectangle {
     }
 }
 
+// Shown before the board when a chosen folder is not a project. Closing the
+// window counts as Quit.
+export component FolderMessageWindow inherits Window {
+    title: "Q-CTRL";
+    width: 520px;
+    height: 220px;
+    background: Palette.background;
+
+    in property <string> message: "";
+
+    callback choose-another();
+    callback quit();
+
+    VerticalBox {
+        padding: 24px;
+        spacing: 16px;
+
+        Text {
+            text: "That folder is not a project";
+            font-size: 16px;
+            font-weight: 700;
+            color: Palette.foreground;
+        }
+
+        Text {
+            text: message;
+            font-size: 13px;
+            color: Palette.foreground;
+            wrap: word-wrap;
+            vertical-stretch: 1;
+        }
+
+        HorizontalBox {
+            spacing: 8px;
+            alignment: end;
+
+            AppButton {
+                label: "Quit";
+                clicked => { quit(); }
+            }
+            AppButton {
+                label: "Choose another folder";
+                primary: true;
+                min-width: 160px;
+                clicked => { choose-another(); }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Q-CTRL";
     min-width: 1200px;

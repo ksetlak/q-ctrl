@@ -44,8 +44,8 @@ jobs:
           workspaces: qctrl
 
       # Slint needs a few system libraries to build on Linux. If the first run
-      # asks for more, add them here. AGENTS.md requires an ADR when a system
-      # library is needed, so record it there too.
+      # asks for more, add them here and decide on purpose, as ADR-0004
+      # describes. The check after "Build" guards what the binary needs to run.
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -59,6 +59,35 @@ jobs:
       - name: Build
         working-directory: qctrl
         run: cargo build --release --locked
+
+      # ADR-0004, Decision 7: the Linux binary may need exactly these shared
+      # libraries and no glibc symbol newer than 2.35. A red step means a
+      # change added a requirement. Decide on purpose, then update the list
+      # here and in ADR-0004 in the same change.
+      - name: Check Linux requirements (ADR-0004)
+        if: runner.os == 'Linux'
+        run: |
+          bin=qctrl/target/release/qctrl
+          max_glibc=2.35
+          expected=$(printf '%s\n' ld-linux-x86-64.so.2 libc.so.6 libfontconfig.so.1 libgcc_s.so.1 libm.so.6 | sort)
+          found=$(readelf -d "$bin" | sed -n 's/.*(NEEDED).*Shared library: \[\(.*\)\].*/\1/p' | sort)
+          highest=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -V | tail -n 1)
+          echo "Needed libraries found:"
+          echo "$found"
+          echo "Highest GLIBC symbol found: ${highest:-none}"
+          status=0
+          if [ "$found" != "$expected" ]; then
+            echo "::error::The needed libraries differ from the list in ADR-0004. Expected: $(echo $expected). Found: $(echo $found). Decide on purpose whether the new requirement is acceptable, then update the list in this step and in ADR-0004 in the same change."
+            status=1
+          fi
+          if [ -z "$highest" ]; then
+            echo "::error::Could not read the GLIBC symbol versions of the binary. ADR-0004 allows up to GLIBC_$max_glibc. Check the step before changing it."
+            status=1
+          elif [ "$(printf '%s\n%s\n' "$max_glibc" "$highest" | sort -V | tail -n 1)" != "$max_glibc" ]; then
+            echo "::error::The binary needs GLIBC_$highest, newer than the GLIBC_$max_glibc that ADR-0004 allows. Decide on purpose whether to raise the supported glibc, then update the limit in this step and in ADR-0004 in the same change."
+            status=1
+          fi
+          exit $status
 
       - name: Name the binary
         shell: bash

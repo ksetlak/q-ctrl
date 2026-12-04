@@ -1,8 +1,10 @@
+mod prompts;
 mod root;
 mod ticket;
 
 use std::sync::{Arc, Mutex};
-use root::{open_debug_log, resolve_root, working_dir, BadFolderChoice, PickOutcome, RootOutcome, RootPrompts};
+use prompts::DialogPrompts;
+use root::{open_debug_log, resolve_root, working_dir, RootOutcome};
 use ticket::{apply_drop, create_ticket_in_column, load_tickets, next_ticket_id, write_fields, EditFields, Ticket};
 use log::{debug, info, warn};
 
@@ -68,39 +70,12 @@ fn resolve_project_key(answers_path: &std::path::Path, tickets: &[Ticket]) -> St
         })
 }
 
-/// TEMPORARY, until the real folder picker lands in a later slice of SB-024.
-/// It never shows a dialog: it always reports "no dialog available" with the
-/// old "run qctrl from the root of a Scaffold project" message, so startup
-/// behaves as it did before (message on stderr, non-zero exit).
-struct TemporaryNoDialogPrompts {
-    working_dir: String,
-}
-
-impl RootPrompts for TemporaryNoDialogPrompts {
-    fn pick_folder(&mut self) -> PickOutcome {
-        PickOutcome::NoDialog(format!(
-            "qctrl: no backlog/items/ folder in {}. Run qctrl from the root of a Scaffold project.",
-            self.working_dir
-        ))
-    }
-
-    fn folder_is_not_a_project(&mut self, _folder: &std::path::Path, _message: &str) -> BadFolderChoice {
-        // Unreachable while pick_folder never chooses a folder.
-        BadFolderChoice::Quit
-    }
-}
-
 fn main() {
     // Resolve the final project root first. The debug log lives in that root
     // and env_logger can only be initialised once, so nothing is logged or
     // created before the root is final. A quit here leaves no log file.
     let working_dir = working_dir();
-    let mut prompts = TemporaryNoDialogPrompts {
-        working_dir: match &working_dir {
-            Ok(dir) => dir.display().to_string(),
-            Err(_) => "the current folder".to_string(),
-        },
-    };
+    let mut prompts = DialogPrompts;
     let root = match resolve_root(working_dir, &mut prompts) {
         RootOutcome::Project(root) => root,
         RootOutcome::Quit { code, message } => {
