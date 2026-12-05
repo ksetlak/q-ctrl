@@ -145,6 +145,8 @@ Valid `status` values: `OPEN`, `READY`, `ON-HOLD`, `IN_PROGRESS`, `AWAITING_OPER
 
 Valid `priority` values: `must`, `should`, `could`.
 
+When Q-CTRL writes a title or other scalar field, it quotes the value in YAML when plain text would not round-trip. Cards whose frontmatter is invalid YAML stay on the board with a warning when `id` and `status` can still be read; editing or moving them offers to repair the title line first. Files that cannot be shown as tickets appear in a banner above the board. Details: [backlog/spec.md](backlog/spec.md).
+
 See [Scaffold's backlog schema](https://github.com/ksetlak/scaffold/blob/main/backlog/README.md) for the full spec.
 
 ---

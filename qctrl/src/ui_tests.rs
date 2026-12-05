@@ -1,7 +1,8 @@
 //! Drag tests for the milestones view (SB-012), the Enter key in the New
 //! Backlog Item dialog (SB-034), the drag-threshold click-vs-drag behaviour
-//! (SB-016), and horizontal edge auto-scroll while dragging (SB-022), run
-//! against Slint's testing backend with a fake window and fake pointer events.
+//! (SB-016), horizontal edge auto-scroll while dragging (SB-022), and broken
+//! YAML ticket visibility (SB-035), run against Slint's testing backend with a
+//! fake window and fake pointer events.
 //!
 //! They live in one test function because the testing backend can only be
 //! initialised once per process.
@@ -22,6 +23,9 @@ fn ticket(id: &str) -> TicketData {
         milestone: "M1".into(),
         body: "".into(),
         priority_colour: slint::Color::from_rgb_u8(200, 0, 0),
+        broken: false,
+        file: "".into(),
+        error: "".into(),
     }
 }
 
@@ -160,6 +164,7 @@ fn dragging_in_the_milestones_view() {
     new_item_enter(&app);
     auto_scroll_board(&app);
     auto_scroll_milestones(&app);
+    board_broken_and_unreadable(&app);
 }
 
 fn board_ticket(id: &str, status: &str, milestone: Option<&str>) -> crate::ticket::Ticket {
@@ -175,6 +180,7 @@ fn board_ticket(id: &str, status: &str, milestone: Option<&str>) -> crate::ticke
         },
         body: String::new(),
         path: std::path::PathBuf::new(),
+        parse_error: None,
     }
 }
 
@@ -1061,4 +1067,45 @@ fn auto_scroll_milestones(app: &AppWindow) {
     ticks(20);
     assert_eq!(first_x(), before, "nothing scrolls when all columns fit");
     release(app, left + 10.0, zone_y);
-}
+
+/// Broken YAML tickets stay on the board with a flag, and unreadable files show in the banner.
+fn board_broken_and_unreadable(app: &AppWindow) {
+    use slint::Model;
+
+    app.set_view(0);
+    app.set_board_all(true);
+
+    let title = "\"enter\" closes the \"New Backlog Item\" dialog";
+    let mut broken = board_ticket("SB-034", "OPEN", Some("M1"));
+    broken.frontmatter.title = title.into();
+    broken.path = std::path::PathBuf::from("backlog/items/SB-034.md");
+    broken.parse_error = Some("did not find expected key at line 3 column 16".into());
+
+    let ok = board_ticket("A-1", "OPEN", Some("M1"));
+    populate_board(app, &[ok, broken], std::path::Path::new("/nonexistent/milestones.yaml"));
+
+    let open = app.get_tickets_open();
+    assert_eq!(open.row_count(), 2);
+    let flagged = (0..open.row_count())
+        .map(|i| open.row_data(i).unwrap())
+        .find(|t| t.id.as_str() == "SB-034")
+        .expect("broken ticket stays in OPEN");
+    assert!(flagged.broken);
+    assert_eq!(flagged.title.as_str(), title);
+    assert_eq!(flagged.file.as_str(), "SB-034.md");
+    assert!(flagged.error.contains("line 3 column 16"));
+
+    app.set_unreadable_files(slint::ModelRc::new(slint::VecModel::from(vec![UnreadableData {
+        name: "A-004.md".into(),
+        error: "no frontmatter".into(),
+    }])));
+    assert_eq!(app.get_unreadable_files().row_count(), 1);
+    let u = app.get_unreadable_files().row_data(0).unwrap();
+    assert_eq!(u.name.as_str(), "A-004.md");
+    assert_eq!(u.error.as_str(), "no frontmatter");
+
+    app.set_repair_message("SB-034.md cannot be parsed".into());
+    app.set_repair_visible(true);
+    assert!(app.get_repair_visible());
+    app.set_repair_visible(false);
+    assert!(!app.get_repair_visible());

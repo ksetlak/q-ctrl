@@ -1,6 +1,7 @@
+use log::warn;
 use serde::Deserialize;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TicketFrontmatter {
@@ -21,63 +22,236 @@ pub struct Ticket {
     pub frontmatter: TicketFrontmatter,
     pub body: String,
     /// Path this ticket was loaded from.
-    pub path: std::path::PathBuf,
+    pub path: PathBuf,
+    /// Set when the frontmatter is not valid YAML (or does not fit the ticket
+    /// shape) and the fields were read by the fallback reader instead. The
+    /// text is the parser's error. The file is not touched until it is repaired.
+    pub parse_error: Option<String>,
 }
 
-/// Parse a single ticket file. Returns None and prints a warning on error.
-pub fn parse_ticket(path: &Path) -> Option<Ticket> {
-    let content = fs::read_to_string(path)
-        .map_err(|e| eprintln!("Warning: could not read {:?}: {}", path, e))
-        .ok()?;
+impl Ticket {
+    /// True when the ticket was read by the fallback reader.
+    pub fn is_broken(&self) -> bool {
+        self.parse_error.is_some()
+    }
 
-    let mut parts = content.splitn(3, "---");
-    parts.next();
-    let yaml_part = parts.next().map_err_warn(path, "missing frontmatter")?;
-    let body = parts.next().unwrap_or("").trim().to_string();
-
-    let frontmatter: TicketFrontmatter = serde_yaml::from_str(yaml_part)
-        .map_err(|e| eprintln!("Warning: could not parse frontmatter in {:?}: {}", path, e))
-        .ok()?;
-
-    Some(Ticket {
-        frontmatter,
-        body,
-        path: path.to_path_buf(),
-    })
-}
-
-trait WarnOnErr<T> {
-    fn map_err_warn(self, path: &Path, msg: &str) -> Option<T>;
-}
-
-impl<T> WarnOnErr<T> for Option<T> {
-    fn map_err_warn(self, path: &Path, msg: &str) -> Option<T> {
-        if self.is_none() {
-            eprintln!("Warning: {:?}: {}", path, msg);
-        }
-        self
+    /// The file's name, for display.
+    pub fn file_name(&self) -> String {
+        file_name_of(&self.path)
     }
 }
 
-/// Load all tickets from a directory, sorted by order then id.
-pub fn load_tickets(dir: &Path) -> Vec<Ticket> {
-    let mut tickets: Vec<Ticket> = walkdir::WalkDir::new(dir)
+/// A `.md` file in the items folder that could not be shown as a ticket at all:
+/// no frontmatter, or an `id` or `status` that cannot be read.
+#[derive(Debug, Clone)]
+pub struct UnreadableFile {
+    pub path: PathBuf,
+    pub name: String,
+    pub error: String,
+}
+
+/// Everything one load of the items folder found.
+#[derive(Debug, Default)]
+pub struct LoadResult {
+    pub tickets: Vec<Ticket>,
+    pub unreadable: Vec<UnreadableFile>,
+}
+
+impl LoadResult {
+    /// One line per file that is not fully readable, in the order they are
+    /// reported. Each such file appears exactly once.
+    pub fn warnings(&self) -> Vec<String> {
+        let broken = self.tickets.iter().filter_map(|t| {
+            t.parse_error.as_ref().map(|e| {
+                format!("{} has invalid frontmatter, shown with a warning mark: {}", t.path.display(), e)
+            })
+        });
+        let unreadable = self
+            .unreadable
+            .iter()
+            .map(|u| format!("{} cannot be read, listed as unreadable: {}", u.path.display(), u.error));
+        broken.chain(unreadable).collect()
+    }
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Statuses that have a column on the board. A file whose status is not one of
+/// these cannot be placed when its YAML is broken, so it goes in the list of
+/// unreadable files.
+const KNOWN_STATUSES: &[&str] = &[
+    "OPEN",
+    "READY",
+    "ON-HOLD",
+    "IN_PROGRESS",
+    "AWAITING_OPERATOR",
+    "CANCELED",
+    "DONE",
+];
+
+/// Where the frontmatter sits in a file: the text between the two delimiter
+/// lines (starting right after the opening `---`, so its first line is empty)
+/// and the text after the closing `---`.
+struct FrontmatterRange {
+    yaml_start: usize,
+    yaml_end: usize,
+    body_start: usize,
+}
+
+/// Find the frontmatter. A delimiter is a line that holds only `---`
+/// (trailing whitespace allowed). A `---` inside a title or elsewhere in a
+/// line is not a delimiter. Only blank lines may come before the opening one.
+fn locate_frontmatter(content: &str) -> Option<FrontmatterRange> {
+    let start = if content.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
+    let mut offset = start;
+    let mut yaml_start: Option<usize> = None;
+    for line in content[start..].split_inclusive('\n') {
+        let is_delimiter = line.trim_end() == "---";
+        match yaml_start {
+            None => {
+                if is_delimiter {
+                    yaml_start = Some(offset + 3);
+                } else if !line.trim().is_empty() {
+                    return None;
+                }
+            }
+            Some(ys) => {
+                if is_delimiter {
+                    return Some(FrontmatterRange { yaml_start: ys, yaml_end: offset, body_start: offset + 3 });
+                }
+            }
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Split a ticket file into its YAML text and the text after the closing delimiter.
+fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
+    let r = locate_frontmatter(content)?;
+    Some((&content[r.yaml_start..r.yaml_end], &content[r.body_start..]))
+}
+
+/// The raw text after `key:` on the first top-level line that has that key,
+/// trimmed. Used by the fallback reader, which cannot trust the YAML.
+fn raw_value(yaml: &str, key: &str) -> Option<String> {
+    let prefix = format!("{}:", key);
+    yaml.lines()
+        .find_map(|l| l.strip_prefix(prefix.as_str()))
+        .map(|v| v.trim().to_string())
+}
+
+/// A raw value as plain text: a quoted or plain scalar that reads back as text
+/// is decoded, anything else is kept as written.
+fn plain_text(raw: &str) -> String {
+    match serde_yaml::from_str::<serde_yaml::Value>(raw) {
+        Ok(serde_yaml::Value::String(s)) => s,
+        Ok(serde_yaml::Value::Null) => String::new(),
+        _ => raw.to_string(),
+    }
+}
+
+/// Read what can be read from frontmatter that is not valid YAML: the `id`,
+/// `status`, `title` and `priority` lines as plain text (the title is
+/// everything after `title:`, trimmed, so a leading quotation mark shows up),
+/// plus `type`, `milestone` and `order` when they can be read. Returns None
+/// when `id` or `status` cannot be read, or the status has no column.
+fn fallback_frontmatter(yaml: &str) -> Option<TicketFrontmatter> {
+    let id = plain_text(&raw_value(yaml, "id")?).trim().to_string();
+    let status = plain_text(&raw_value(yaml, "status")?).trim().to_string();
+    if id.is_empty() || !KNOWN_STATUSES.iter().any(|s| s.eq_ignore_ascii_case(&status)) {
+        return None;
+    }
+    let title = raw_value(yaml, "title").unwrap_or_default();
+    let priority = raw_value(yaml, "priority").map(|v| plain_text(&v).trim().to_string()).unwrap_or_default();
+    let ticket_type = raw_value(yaml, "type").map(|v| plain_text(&v).trim().to_string()).unwrap_or_default();
+    let milestone = raw_value(yaml, "milestone")
+        .map(|v| plain_text(&v).trim().to_string())
+        .filter(|m| !m.is_empty());
+    let order = raw_value(yaml, "order").and_then(|v| plain_text(&v).trim().parse::<f64>().ok());
+    Some(TicketFrontmatter { id, title, status, priority, ticket_type, order, milestone })
+}
+
+/// Read one ticket file without logging anything. A file whose YAML cannot be
+/// parsed still gives a ticket (flagged with the parse error) when its `id` and
+/// `status` can be read. Otherwise it is returned as unreadable.
+pub fn read_ticket(path: &Path) -> Result<Ticket, UnreadableFile> {
+    let unreadable = |error: String| UnreadableFile {
+        path: path.to_path_buf(),
+        name: file_name_of(path),
+        error,
+    };
+    let content = fs::read_to_string(path).map_err(|e| unreadable(format!("cannot read the file: {}", e)))?;
+    let (yaml, body) = split_frontmatter(&content).ok_or_else(|| {
+        unreadable("no frontmatter: the file must start with a `---` line and have a closing `---` line".to_string())
+    })?;
+    let body = body.trim().to_string();
+
+    match serde_yaml::from_str::<TicketFrontmatter>(yaml) {
+        Ok(frontmatter) => Ok(Ticket { frontmatter, body, path: path.to_path_buf(), parse_error: None }),
+        Err(e) => match fallback_frontmatter(yaml) {
+            Some(frontmatter) => Ok(Ticket {
+                frontmatter,
+                body,
+                path: path.to_path_buf(),
+                parse_error: Some(e.to_string()),
+            }),
+            None => Err(unreadable(format!("{} (and its `id` or `status` line cannot be read)", e))),
+        },
+    }
+}
+
+/// Parse a single ticket file. Silent: reporting is done once per load by
+/// `load_all`. Returns None for a file that is unreadable.
+pub fn parse_ticket(path: &Path) -> Option<Ticket> {
+    read_ticket(path).ok()
+}
+
+/// Every `.md` file directly in `dir`, sorted by name.
+fn markdown_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = walkdir::WalkDir::new(dir)
         .max_depth(1)
         .into_iter()
         .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.path().extension().and_then(|s| s.to_str()) == Some("md")
-                && e.file_type().is_file()
-        })
-        .filter_map(|e| parse_ticket(e.path()))
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("md") && e.file_type().is_file())
+        .map(|e| e.into_path())
         .collect();
+    files.sort();
+    files
+}
 
-    tickets.sort_by(|a, b| {
+/// Load every ticket file in a directory: the tickets (sorted by order, then
+/// id) and the files that cannot be shown as tickets. No `.md` file is skipped
+/// silently. Each file that is not fully readable is reported once in the log.
+pub fn load_all(dir: &Path) -> LoadResult {
+    let mut result = LoadResult::default();
+    for path in markdown_files(dir) {
+        match read_ticket(&path) {
+            Ok(t) => result.tickets.push(t),
+            Err(u) => result.unreadable.push(u),
+        }
+    }
+
+    result.tickets.sort_by(|a, b| {
         compare_order(a.frontmatter.order, b.frontmatter.order)
             .then(a.frontmatter.id.cmp(&b.frontmatter.id))
     });
 
-    tickets
+    for line in result.warnings() {
+        warn!("{}", line);
+    }
+    result
+}
+
+/// Load all tickets from a directory, sorted by order then id. Files that
+/// cannot be shown as tickets are left out; use `load_all` to get them.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn load_tickets(dir: &Path) -> Vec<Ticket> {
+    load_all(dir).tickets
 }
 
 /// Compare two optional order values: ordered tickets come first (lowest value
@@ -143,18 +317,23 @@ pub fn read_ticket_id_digits(answers_path: &Path) -> usize {
 /// in that key's own sequence, zero-padded to `digits`. Tickets with other keys are
 /// ignored, so a new key starts at 1. IDs written with a different width still count,
 /// because only the number is compared.
+///
+/// A number counts when either the ticket's `id` or its file name (`SB-034.md`)
+/// carries it, so a file that cannot be parsed still keeps its number taken.
+/// Nothing is logged here.
 pub fn next_ticket_id(project_key: &str, digits: usize, items_dir: &Path, archive_dir: &Path) -> String {
     let max_in = |dir: &Path| -> u32 {
-        walkdir::WalkDir::new(dir)
-            .max_depth(1)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.path().extension().and_then(|s| s.to_str()) == Some("md")
-                    && e.file_type().is_file()
+        markdown_files(dir)
+            .iter()
+            .flat_map(|path| {
+                let from_name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|stem| id_number(stem, project_key));
+                let from_id = parse_ticket(path).and_then(|t| id_number(&t.frontmatter.id, project_key));
+                [from_name, from_id]
             })
-            .filter_map(|e| parse_ticket(e.path()))
-            .filter_map(|t| id_number(&t.frontmatter.id, project_key))
+            .flatten()
             .max()
             .unwrap_or(0)
     };
@@ -163,30 +342,56 @@ pub fn next_ticket_id(project_key: &str, digits: usize, items_dir: &Path, archiv
     format!("{}-{:0width$}", project_key, max + 1, width = digits)
 }
 
+/// Text a person typed for a new ticket. It goes into the file through
+/// `yaml_scalar`, never straight.
+pub struct NewTicketText<'a> {
+    pub title: &'a str,
+    pub priority: &'a str,
+}
+
 /// Create a new ticket file from the template, with id and status pre-filled.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn create_ticket(
     id: &str,
     items_dir: &Path,
     template_path: &Path,
 ) -> Result<std::path::PathBuf, String> {
+    create_ticket_with(id, items_dir, template_path, None)
+}
+
+/// Like `create_ticket`, and also sets the title and priority in the same
+/// write when given. Both go through `yaml_scalar`.
+pub fn create_ticket_with(
+    id: &str,
+    items_dir: &Path,
+    template_path: &Path,
+    text: Option<NewTicketText>,
+) -> Result<std::path::PathBuf, String> {
     let template = fs::read_to_string(template_path)
         .map_err(|e| format!("Cannot read template: {}", e))?;
 
-    let content = template
-        .replacen(
-            &{
-                let mut parts = template.splitn(3, "---");
-                parts.next();
-                let yaml = parts.next().unwrap_or("");
-                serde_yaml::from_str::<serde_yaml::Value>(yaml)
-                    .ok()
-                    .and_then(|v| v["id"].as_str().map(String::from))
-                    .unwrap_or_else(|| "APP-000".to_string())
-            },
-            id,
-            1,
-        )
-        .replacen("status: OPEN", "status: OPEN", 1);
+    let template_id = split_frontmatter(&template)
+        .and_then(|(yaml, _)| serde_yaml::from_str::<serde_yaml::Value>(yaml).ok())
+        .and_then(|v| v["id"].as_str().map(String::from))
+        .unwrap_or_else(|| "APP-000".to_string());
+    let mut content = template.replacen(&template_id, id, 1);
+
+    if let Some(text) = text {
+        let (lines, body) = split_ticket(&content, template_path)?;
+        let lines: Vec<String> = lines
+            .into_iter()
+            .map(|line| {
+                if line.starts_with("title:") {
+                    scalar_line(&line, "title", text.title)
+                } else if line.starts_with("priority:") {
+                    scalar_line(&line, "priority", text.priority)
+                } else {
+                    line
+                }
+            })
+            .collect();
+        content = assemble(&lines, &body);
+    }
 
     let filename = format!("{}.md", id);
     let dest = items_dir.join(&filename);
@@ -204,20 +409,53 @@ pub fn create_ticket(
 /// always appears somewhere, so it always gets an order that matches. The
 /// template itself carries no `order`, which keeps tickets created by hand or
 /// by an agent unordered.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn create_ticket_in_column(
     id: &str,
     items_dir: &Path,
     template_path: &Path,
     column_tickets: &[Ticket],
 ) -> Result<std::path::PathBuf, String> {
-    let path = create_ticket(id, items_dir, template_path)?;
+    create_ticket_in_column_with(id, items_dir, template_path, column_tickets, None)
+}
+
+/// Like `create_ticket_in_column`, with the typed title and priority written
+/// into the new file in its first write.
+pub fn create_ticket_in_column_with(
+    id: &str,
+    items_dir: &Path,
+    template_path: &Path,
+    column_tickets: &[Ticket],
+    text: Option<NewTicketText>,
+) -> Result<std::path::PathBuf, String> {
+    let path = create_ticket_with(id, items_dir, template_path, text)?;
     let after_id = last_in_column(column_tickets);
     let writes = place_in_column(&after_id, id, column_tickets);
-    for (ticket_id, order) in &writes {
+    write_orders(items_dir, &writes, id, column_tickets)?;
+    Ok(path)
+}
+
+/// Write the orders `place_in_column` computed. Files that cannot be parsed
+/// are never written (they have to be repaired first), so they are skipped.
+/// The ticket being placed (`placed_id`) is always written.
+fn write_orders(
+    items_dir: &Path,
+    writes: &[(String, f64)],
+    placed_id: &str,
+    column_tickets: &[Ticket],
+) -> Result<(), String> {
+    for (ticket_id, order) in writes {
+        let broken = ticket_id != placed_id
+            && column_tickets
+                .iter()
+                .any(|t| t.frontmatter.id == *ticket_id && t.is_broken());
+        if broken {
+            continue;
+        }
         let target = items_dir.join(format!("{}.md", ticket_id));
         write_order(&target, *order)?;
     }
-    Ok(path)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -234,15 +472,120 @@ fn assemble(yaml_lines: &[String], body: &str) -> String {
     format!("---{}\n---{}", yaml_lines.join("\n"), body)
 }
 
-/// Split a ticket file into its frontmatter lines and body.
+/// Split a ticket file into its frontmatter lines and body. Only delimiter
+/// lines split the file. A file whose frontmatter is not valid YAML is refused:
+/// nothing may be written into it until it is repaired (see `repair_title`).
 fn split_ticket(content: &str, path: &Path) -> Result<(Vec<String>, String), String> {
-    let mut parts = content.splitn(3, "---");
-    let _empty = parts.next().unwrap_or("");
-    let yaml = parts
-        .next()
+    let (yaml, body) = split_frontmatter(content)
         .ok_or_else(|| format!("No frontmatter in {:?}", path))?;
-    let body = parts.next().unwrap_or("");
+    if let Err(e) = serde_yaml::from_str::<serde_yaml::Value>(yaml) {
+        return Err(format!(
+            "{:?} has invalid YAML and was not changed. Repair its title line first: {}",
+            path, e
+        ));
+    }
     Ok((yaml.lines().map(String::from).collect(), body.to_string()))
+}
+
+/// Turn a value into the text that goes after `key: ` in the frontmatter.
+///
+/// The value is written plain only when reading the line back with
+/// `serde_yaml` gives exactly the same text, as text (so `1.0`, `true`, `null`,
+/// an empty value, leading or trailing spaces, `: ` and ` #` all get quoted).
+/// Otherwise it is wrapped in single quotes with every single quote doubled.
+/// No list of special characters is involved. A line break in the value
+/// becomes a space, because a title is one line.
+pub fn yaml_scalar(value: &str) -> String {
+    let value = single_line(value);
+    if reads_back_as(&value, &value) {
+        return value;
+    }
+    let quoted = format!("'{}'", value.replace('\'', "''"));
+    if reads_back_as(&quoted, &value) {
+        return quoted;
+    }
+    // Control characters cannot sit in a single-quoted scalar. Let the YAML
+    // library escape the value in double quotes.
+    serde_yaml::to_string(&value)
+        .map(|s| s.trim_end().to_string())
+        .unwrap_or(quoted)
+}
+
+/// Replace line breaks with spaces.
+fn single_line(value: &str) -> String {
+    value.replace("\r\n", " ").replace(['\r', '\n'], " ")
+}
+
+/// Does `key: {scalar}` read back as the text `expected`?
+fn reads_back_as(scalar: &str, expected: &str) -> bool {
+    match serde_yaml::from_str::<serde_yaml::Value>(&format!("k: {}", scalar)) {
+        Ok(serde_yaml::Value::Mapping(m)) => {
+            m.len() == 1 && matches!(m.get("k"), Some(serde_yaml::Value::String(s)) if s == expected)
+        }
+        _ => false,
+    }
+}
+
+/// The text a frontmatter line holds for `key`, as a reader sees it. None when
+/// the line cannot be parsed or holds something that is not a scalar.
+fn decoded_scalar(line: &str, key: &str) -> Option<String> {
+    match serde_yaml::from_str::<serde_yaml::Value>(line) {
+        Ok(serde_yaml::Value::Mapping(m)) => match m.get(key)? {
+            serde_yaml::Value::String(s) => Some(s.clone()),
+            serde_yaml::Value::Null => Some(String::new()),
+            serde_yaml::Value::Number(n) => Some(n.to_string()),
+            serde_yaml::Value::Bool(b) => Some(b.to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The frontmatter line for `key` with the value `new`. When the old line
+/// already holds that value, it is returned untouched, byte for byte.
+fn scalar_line(old_line: &str, key: &str, new: &str) -> String {
+    if decoded_scalar(old_line, key).as_deref() == Some(single_line(new).as_str()) {
+        old_line.to_string()
+    } else {
+        format!("{}: {}", key, yaml_scalar(new))
+    }
+}
+
+/// Repair a ticket whose frontmatter is not valid YAML because of its title
+/// line. Only the `title:` line is rewritten, with the text after `title:`
+/// (trimmed) put through `yaml_scalar`; every other byte of the file stays as
+/// it was. Nothing is written unless the repaired frontmatter parses as a
+/// ticket, so a file broken somewhere else is left alone and an error is returned.
+pub fn repair_title(path: &Path) -> Result<(), String> {
+    let content = fs::read_to_string(path).map_err(|e| format!("Cannot read {:?}: {}", path, e))?;
+    let range = locate_frontmatter(&content).ok_or_else(|| format!("No frontmatter in {:?}", path))?;
+
+    // Find the title line inside the frontmatter, as byte offsets.
+    let mut offset = range.yaml_start;
+    let mut found: Option<(usize, usize)> = None;
+    for line in content[range.yaml_start..range.yaml_end].split_inclusive('\n') {
+        if line.starts_with("title:") {
+            let end = offset + line.trim_end_matches(['\n', '\r']).len();
+            found = Some((offset, end));
+            break;
+        }
+        offset += line.len();
+    }
+    let (start, end) = found.ok_or_else(|| format!("{:?} has no title line to repair", path))?;
+
+    let old_line = &content[start..end];
+    let raw = old_line["title:".len()..].trim();
+    let new_line = format!("title: {}", yaml_scalar(raw));
+    let repaired = format!("{}{}{}", &content[..start], new_line, &content[end..]);
+
+    let (yaml, _) = split_frontmatter(&repaired).ok_or_else(|| format!("No frontmatter in {:?}", path))?;
+    serde_yaml::from_str::<TicketFrontmatter>(yaml).map_err(|e| {
+        format!("Repairing the title line would not fix {:?}; it is left unchanged: {}", path, e)
+    })?;
+    if repaired == content {
+        return Ok(());
+    }
+    fs::write(path, repaired).map_err(|e| format!("Cannot write {:?}: {}", path, e))
 }
 
 /// Write a new `status` value into a ticket's frontmatter on disk.
@@ -325,20 +668,6 @@ pub fn write_order(path: &Path, new_order: f64) -> Result<(), String> {
         .map_err(|e| format!("Cannot write {:?}: {}", path, e))
 }
 
-/// A milestone name as it goes into the frontmatter. Names that would not
-/// read back as text (`1.0`, `true`, anything starting with a digit or a
-/// symbol) are quoted.
-fn milestone_scalar(name: &str) -> String {
-    let plain = name.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-        && !matches!(name.to_ascii_lowercase().as_str(), "true" | "false" | "null" | "yes" | "no" | "on" | "off");
-    if plain {
-        name.to_string()
-    } else {
-        format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
-    }
-}
-
 /// Write a new `milestone` value into a ticket's frontmatter on disk.
 /// Replaces the `milestone:` line, or adds one before `dependencies:` (or at
 /// the end) when the ticket has none. Everything else is preserved verbatim.
@@ -346,7 +675,7 @@ pub fn write_milestone(path: &Path, milestone: &str) -> Result<(), String> {
     let content = fs::read_to_string(path)
         .map_err(|e| format!("Cannot read {:?}: {}", path, e))?;
     let (lines, body) = split_ticket(&content, path)?;
-    let new_line = format!("milestone: {}", milestone_scalar(milestone));
+    let new_line = format!("milestone: {}", yaml_scalar(milestone));
 
     let mut written = false;
     let mut out: Vec<String> = lines
@@ -354,7 +683,7 @@ pub fn write_milestone(path: &Path, milestone: &str) -> Result<(), String> {
         .map(|line| {
             if line.starts_with("milestone:") {
                 written = true;
-                new_line.clone()
+                scalar_line(&line, "milestone", milestone)
             } else {
                 line
             }
@@ -396,13 +725,13 @@ pub fn write_fields(path: &Path, fields: &EditFields) -> Result<(), String> {
         .into_iter()
         .map(|line| {
             if line.starts_with("title:") {
-                format!("title: {}", fields.title)
+                scalar_line(&line, "title", &fields.title)
             } else if line.starts_with("priority:") {
-                format!("priority: {}", fields.priority)
+                scalar_line(&line, "priority", &fields.priority)
             } else if line.starts_with("type:") {
-                format!("type: {}", fields.ticket_type)
+                scalar_line(&line, "type", &fields.ticket_type)
             } else if line.starts_with("milestone:") {
-                format!("milestone: {}", fields.milestone)
+                scalar_line(&line, "milestone", &fields.milestone)
             } else {
                 line
             }
@@ -541,10 +870,9 @@ pub fn apply_drop(
     }
     write_status_and_order(&dragged_path, status, dragged_order)?;
 
-    for (id, order) in writes.iter().filter(|(id, _)| id != dragged_id) {
-        let path = items_dir.join(format!("{}.md", id));
-        write_order(&path, *order)?;
-    }
+    // Files that cannot be parsed are never written, so they are skipped.
+    let others: Vec<(String, f64)> = writes.iter().filter(|(id, _)| id != dragged_id).cloned().collect();
+    write_orders(items_dir, &others, dragged_id, column_tickets)?;
 
     Ok(dragged_order)
 }
@@ -995,7 +1323,7 @@ mod tests {
         write_ordered(&dir, "A-001", "OPEN", None);
         let path = dir.join("A-001.md");
         write_milestone(&path, "1.0").unwrap();
-        assert!(fs::read_to_string(&path).unwrap().contains("milestone: \"1.0\""));
+        assert!(fs::read_to_string(&path).unwrap().contains("milestone: '1.0'\n"));
         assert_eq!(milestone_of(&path), Some("1.0".to_string()));
         write_milestone(&path, "v1.0").unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("milestone: v1.0\n"));
@@ -1007,5 +1335,405 @@ mod tests {
         let path = dir.join("A-001.md");
         fs::write(&path, "---\nid: A-001\ntitle: t\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: 1.0\n---\n\nbody\n").unwrap();
         assert_eq!(milestone_of(&path), Some("1.0".to_string()));
+    }
+
+    // --- special characters, broken files, repair (SB-035) -----------------
+
+    /// The titles the acceptance criteria name, plus other awkward ones.
+    const SPECIAL_TITLES: &[&str] = &[
+        "\"enter\" closes the \"New Backlog Item\" dialog",
+        "\"starts with a quote",
+        "ends with a quote\"",
+        "has \"embedded\" quotes",
+        "it's an apostrophe",
+        "both 'single' and \"double\" quotes",
+        "colon: space",
+        "hash #comment",
+        "[starts with a bracket",
+        "- starts with a dash",
+        "&starts with an ampersand",
+        "*starts with a star",
+        "back\\slash and C:\\path",
+        "triple --- dash",
+        "---",
+        "ünïcödé — 日本語 ✓",
+        "{brace",
+        "!bang",
+        "|pipe",
+        ">gt",
+        "%percent",
+        "@at",
+        "`tick",
+        "'single at start",
+        "ends with a single quote'",
+        "  padded  ",
+        "",
+        "1.0",
+        "true",
+        "null",
+        "~",
+        "yes",
+        "123",
+        "a: b: c",
+        "# only a comment",
+    ];
+
+    const ORIGINAL_SB034: &str = "---\nid: SB-034\ntitle: \"enter\" closes the \"New Backlog Item\" dialog\nstatus: OPEN\ntype: feature\npriority: should\nmilestone: M1\ndependencies: []\nreferences:\n  adrs: []\n  prds: []\n  docs: []\norder: 18.000000\n---\n\n## Description\n\nBody.\n";
+
+    fn ticket_with_title_line(dir: &Path, id: &str, title_line: &str) -> std::path::PathBuf {
+        let path = dir.join(format!("{}.md", id));
+        fs::write(
+            &path,
+            format!("---\nid: {}\n{}\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: M1\ndependencies: []\n---\n\nbody\n", id, title_line),
+        )
+        .unwrap();
+        path
+    }
+
+    fn edit_with_title(title: &str) -> EditFields {
+        EditFields {
+            title: title.to_string(),
+            priority: "must".into(),
+            ticket_type: "feature".into(),
+            milestone: "M1".into(),
+            body: "b".into(),
+        }
+    }
+
+    #[test]
+    fn every_special_title_is_written_as_valid_yaml_and_reads_back_exactly() {
+        let dir = temp_dir("sc-titles");
+        for (i, title) in SPECIAL_TITLES.iter().enumerate() {
+            let path = ticket_with_title_line(&dir, &format!("A-{:03}", i), "title: x");
+            write_fields(&path, &edit_with_title(title)).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            let (yaml, _) = split_frontmatter(&text).unwrap();
+            let parsed: TicketFrontmatter = serde_yaml::from_str(yaml)
+                .unwrap_or_else(|e| panic!("title {:?} wrote invalid YAML: {}\n{}", title, e, text));
+            assert_eq!(&parsed.title, title, "title {:?}", title);
+            let loaded = read_ticket(&path).unwrap();
+            assert!(!loaded.is_broken(), "title {:?}", title);
+            assert_eq!(&loaded.frontmatter.title, title);
+        }
+    }
+
+    #[test]
+    fn new_tickets_get_their_title_and_priority_through_the_writer() {
+        let dir = temp_dir("sc-create");
+        let tpl_dir = temp_dir("sc-create-tpl");
+        let template = template_file(&tpl_dir);
+        for (i, title) in SPECIAL_TITLES.iter().enumerate() {
+            let id = format!("SB-{:03}", i + 1);
+            let path = create_ticket_in_column_with(
+                &id,
+                &dir,
+                &template,
+                &[],
+                Some(NewTicketText { title, priority: "should" }),
+            )
+            .unwrap();
+            let t = read_ticket(&path).unwrap();
+            assert!(!t.is_broken(), "title {:?}", title);
+            assert_eq!(&t.frontmatter.title, title);
+            assert_eq!(t.frontmatter.priority, "should");
+            assert_eq!(t.frontmatter.id, id);
+        }
+    }
+
+    #[test]
+    fn the_example_title_is_stored_in_single_quotes() {
+        assert_eq!(
+            yaml_scalar("\"enter\" closes the \"New Backlog Item\" dialog"),
+            "'\"enter\" closes the \"New Backlog Item\" dialog'"
+        );
+        assert_eq!(yaml_scalar("it's"), "it's");
+        assert_eq!(yaml_scalar("'it''s'"), "'''it''''s'''");
+        assert_eq!(yaml_scalar("a: b"), "'a: b'");
+        assert_eq!(yaml_scalar(""), "''");
+    }
+
+    #[test]
+    fn a_title_that_needs_no_quoting_is_written_plain() {
+        for title in ["Plain title", "Add support for it's", "back\\slash", "a --- b", "ünïcödé", "Fix bug#12", "v1.0", "a:b"] {
+            assert_eq!(yaml_scalar(title), title, "{:?}", title);
+        }
+    }
+
+    #[test]
+    fn line_breaks_in_a_value_become_spaces() {
+        assert_eq!(yaml_scalar("a\nb\r\nc\rd"), "a b c d");
+    }
+
+    #[test]
+    fn control_characters_still_give_valid_yaml() {
+        let v = "bell\u{7}char";
+        let line = format!("k: {}", yaml_scalar(v));
+        let m: std::collections::HashMap<String, String> = serde_yaml::from_str(&line).unwrap();
+        assert_eq!(m["k"], v);
+    }
+
+    #[test]
+    fn saving_without_changing_the_title_leaves_the_line_byte_identical() {
+        let dir = temp_dir("sc-unchanged");
+        let lines = [
+            "title: Plain title",
+            "title: 'already quoted'",
+            "title: \"double quoted\"",
+            "title:   spaced   # with a comment",
+            "title: 'it''s \"quoted\"'",
+        ];
+        for (i, line) in lines.iter().enumerate() {
+            let path = ticket_with_title_line(&dir, &format!("A-{:03}", i), line);
+            let t = read_ticket(&path).unwrap();
+            write_fields(
+                &path,
+                &EditFields {
+                    title: t.frontmatter.title.clone(),
+                    priority: t.frontmatter.priority.clone(),
+                    ticket_type: t.frontmatter.ticket_type.clone(),
+                    milestone: t.frontmatter.milestone.clone().unwrap_or_default(),
+                    body: t.body.clone(),
+                },
+            )
+            .unwrap();
+            let after = fs::read_to_string(&path).unwrap();
+            let title_line = after.lines().find(|l| l.starts_with("title:")).unwrap();
+            assert_eq!(title_line, *line);
+        }
+    }
+
+    #[test]
+    fn priority_type_and_milestone_go_through_the_same_function() {
+        let dir = temp_dir("sc-fields");
+        let path = ticket_with_title_line(&dir, "A-001", "title: t");
+        write_fields(
+            &path,
+            &EditFields {
+                title: "t".into(),
+                priority: "must: now".into(),
+                ticket_type: "a #b".into(),
+                milestone: "1.0".into(),
+                body: "".into(),
+            },
+        )
+        .unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("priority: 'must: now'\n"), "{}", text);
+        assert!(text.contains("type: 'a #b'\n"), "{}", text);
+        assert!(text.contains("milestone: '1.0'\n"), "{}", text);
+        let t = read_ticket(&path).unwrap();
+        assert_eq!(t.frontmatter.priority, "must: now");
+        assert_eq!(t.frontmatter.ticket_type, "a #b");
+        assert_eq!(t.frontmatter.milestone.as_deref(), Some("1.0"));
+
+        write_milestone(&path, "it's M2").unwrap();
+        assert_eq!(milestone_of(&path), Some("it's M2".to_string()));
+        write_milestone(&path, "{x}").unwrap();
+        assert_eq!(milestone_of(&path), Some("{x}".to_string()));
+    }
+
+    #[test]
+    fn a_dash_run_inside_a_title_does_not_split_the_file() {
+        let dir = temp_dir("sc-dashes");
+        let path = ticket_with_title_line(&dir, "A-001", "title: before --- after");
+        let t = read_ticket(&path).unwrap();
+        assert_eq!(t.frontmatter.title, "before --- after");
+        assert_eq!(t.body, "body");
+        write_order(&path, 2.0).unwrap();
+        write_status(&path, "READY").unwrap();
+        let t = read_ticket(&path).unwrap();
+        assert_eq!(t.frontmatter.title, "before --- after");
+        assert_eq!(t.frontmatter.status, "READY");
+        assert_eq!(t.body, "body");
+    }
+
+    #[test]
+    fn only_a_line_with_just_dashes_is_a_delimiter() {
+        let text = "---\nid: A\ntitle: x --- y\n---\n\nbody with --- inside\n---\nmore\n";
+        let (yaml, body) = split_frontmatter(text).unwrap();
+        assert_eq!(yaml, "\nid: A\ntitle: x --- y\n");
+        assert_eq!(body, "\n\nbody with --- inside\n---\nmore\n");
+        assert!(split_frontmatter("---\nid: A\n").is_none());
+        assert!(split_frontmatter("text\n---\nid: A\n---\n").is_none());
+        assert!(split_frontmatter("---  \r\nid: A\r\n---\r\nbody").is_some());
+    }
+
+    #[test]
+    fn a_ticket_with_broken_yaml_is_read_by_the_fallback() {
+        let dir = temp_dir("sc-fallback");
+        fs::write(dir.join("SB-034.md"), ORIGINAL_SB034).unwrap();
+        let result = load_all(&dir);
+        assert!(result.unreadable.is_empty());
+        assert_eq!(result.tickets.len(), 1);
+        let t = &result.tickets[0];
+        assert!(t.is_broken());
+        assert_eq!(t.frontmatter.id, "SB-034");
+        assert_eq!(t.frontmatter.status, "OPEN");
+        assert_eq!(t.frontmatter.priority, "should");
+        assert_eq!(t.frontmatter.ticket_type, "feature");
+        assert_eq!(t.frontmatter.milestone.as_deref(), Some("M1"));
+        assert_eq!(t.frontmatter.order, Some(18.0));
+        // The title is exactly what the file says, leading quotation mark included.
+        assert_eq!(t.frontmatter.title, "\"enter\" closes the \"New Backlog Item\" dialog");
+        assert_eq!(t.file_name(), "SB-034.md");
+        let error = t.parse_error.as_deref().unwrap();
+        assert!(error.contains("line 3 column 16"), "{}", error);
+        assert!(t.body.contains("## Description"));
+    }
+
+    #[test]
+    fn a_fallback_ticket_sorts_with_the_others_and_shows_in_its_column() {
+        let dir = temp_dir("sc-fallback-col");
+        fs::write(dir.join("SB-034.md"), ORIGINAL_SB034).unwrap();
+        write_ordered(&dir, "SB-001", "OPEN", Some("20.0"));
+        write_ordered(&dir, "SB-002", "OPEN", Some("1.0"));
+        assert_eq!(ids(&column(&dir, "OPEN")), vec!["SB-002", "SB-034", "SB-001"]);
+    }
+
+    #[test]
+    fn a_file_without_a_readable_id_or_status_is_listed_as_unreadable() {
+        let dir = temp_dir("sc-unreadable");
+        fs::write(dir.join("A-001.md"), "---\nid: A-001\ntitle: \"bad\" x\nstatus: SOMETHING\n---\n").unwrap();
+        fs::write(dir.join("A-002.md"), "---\nid: A-002\ntitle: \"bad\" x\n---\n").unwrap();
+        fs::write(dir.join("A-003.md"), "---\ntitle: \"bad\" x\nstatus: OPEN\n---\n").unwrap();
+        fs::write(dir.join("A-004.md"), "no frontmatter at all\n").unwrap();
+        fs::write(dir.join("A-005.md"), "---\nid: A-005\nstatus: OPEN\n").unwrap();
+        write_ordered(&dir, "A-006", "OPEN", None);
+        let result = load_all(&dir);
+        assert_eq!(ids(&result.tickets), vec!["A-006"]);
+        let names: Vec<&str> = result.unreadable.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(names, vec!["A-001.md", "A-002.md", "A-003.md", "A-004.md", "A-005.md"]);
+        assert!(result.unreadable.iter().all(|u| !u.error.is_empty()));
+        // Every .md file is either a ticket or listed.
+        assert_eq!(result.tickets.len() + result.unreadable.len(), markdown_files(&dir).len());
+    }
+
+    #[test]
+    fn each_unreadable_file_is_reported_once_per_load() {
+        let dir = temp_dir("sc-once");
+        fs::write(dir.join("SB-034.md"), ORIGINAL_SB034).unwrap();
+        fs::write(dir.join("A-004.md"), "no frontmatter at all\n").unwrap();
+        write_ordered(&dir, "A-006", "OPEN", None);
+        let result = load_all(&dir);
+        let warnings = result.warnings();
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings.iter().filter(|w| w.contains("SB-034.md")).count(), 1);
+        assert_eq!(warnings.iter().filter(|w| w.contains("A-004.md")).count(), 1);
+    }
+
+    #[test]
+    fn next_id_counts_a_file_that_cannot_be_parsed() {
+        let items = temp_dir("sc-next-items");
+        let archive = temp_dir("sc-next-archive");
+        fs::write(items.join("SB-034.md"), ORIGINAL_SB034).unwrap();
+        assert_eq!(next_ticket_id("SB", 3, &items, &archive), "SB-035");
+        // A file with no readable frontmatter still takes its number from the name.
+        fs::write(archive.join("SB-040.md"), "garbage\n").unwrap();
+        assert_eq!(next_ticket_id("SB", 3, &items, &archive), "SB-041");
+        // Other keys and other file names are ignored.
+        fs::write(items.join("APP-099.md"), "garbage\n").unwrap();
+        fs::write(items.join("notes.md"), "garbage\n").unwrap();
+        assert_eq!(next_ticket_id("SB", 3, &items, &archive), "SB-041");
+    }
+
+    #[test]
+    fn writers_refuse_a_file_with_invalid_yaml_and_leave_it_untouched() {
+        let dir = temp_dir("sc-refuse");
+        let path = dir.join("SB-034.md");
+        fs::write(&path, ORIGINAL_SB034).unwrap();
+        assert!(write_order(&path, 1.0).is_err());
+        assert!(write_status(&path, "READY").is_err());
+        assert!(write_status_and_order(&path, "READY", 1.0).is_err());
+        assert!(write_milestone(&path, "M2").is_err());
+        assert!(write_fields(&path, &edit_with_title("t")).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), ORIGINAL_SB034);
+    }
+
+    #[test]
+    fn a_drop_skips_neighbours_that_cannot_be_parsed() {
+        let dir = temp_dir("sc-drop-skip");
+        fs::write(dir.join("SB-034.md"), ORIGINAL_SB034).unwrap();
+        write_ordered(&dir, "A-001", "OPEN", Some("17.0"));
+        write_ordered(&dir, "A-002", "READY", Some("1.0"));
+        let col = column(&dir, "OPEN");
+        assert_eq!(ids(&col), vec!["A-001", "SB-034"]);
+        apply_drop(&dir, "A-002", "A-001", "OPEN", &col).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("SB-034.md")).unwrap(), ORIGINAL_SB034);
+        assert_eq!(read_ticket(&dir.join("A-002.md")).unwrap().frontmatter.status, "OPEN");
+    }
+
+    #[test]
+    fn a_new_ticket_skips_neighbours_that_cannot_be_parsed() {
+        let dir = temp_dir("sc-create-skip");
+        let tpl_dir = temp_dir("sc-create-skip-tpl");
+        let template = template_file(&tpl_dir);
+        fs::write(dir.join("SB-034.md"), ORIGINAL_SB034).unwrap();
+        write_ordered(&dir, "SB-001", "OPEN", None);
+        let open = column(&dir, "OPEN");
+        create_ticket_in_column_with("SB-035", &dir, &template, &open, None).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("SB-034.md")).unwrap(), ORIGINAL_SB034);
+        assert!(order_of(&dir, "SB-035").is_some());
+    }
+
+    #[test]
+    fn repair_rewrites_only_the_title_line() {
+        let dir = temp_dir("sc-repair");
+        let path = dir.join("SB-034.md");
+        fs::write(&path, ORIGINAL_SB034).unwrap();
+        repair_title(&path).unwrap();
+        let after = fs::read_to_string(&path).unwrap();
+        let expected = ORIGINAL_SB034.replace(
+            "title: \"enter\" closes the \"New Backlog Item\" dialog",
+            "title: '\"enter\" closes the \"New Backlog Item\" dialog'",
+        );
+        assert_eq!(after, expected);
+        let before_lines: Vec<&str> = ORIGINAL_SB034.lines().collect();
+        let after_lines: Vec<&str> = after.lines().collect();
+        assert_eq!(before_lines.len(), after_lines.len());
+        let changed: Vec<usize> = (0..before_lines.len()).filter(|&i| before_lines[i] != after_lines[i]).collect();
+        assert_eq!(changed, vec![2]);
+        let t = read_ticket(&path).unwrap();
+        assert!(!t.is_broken());
+        assert_eq!(t.frontmatter.title, "\"enter\" closes the \"New Backlog Item\" dialog");
+        // The repaired ticket can be written again.
+        write_order(&path, 3.0).unwrap();
+    }
+
+    #[test]
+    fn repair_keeps_every_other_byte_including_crlf() {
+        let dir = temp_dir("sc-repair-crlf");
+        let path = dir.join("SB-034.md");
+        let crlf = ORIGINAL_SB034.replace('\n', "\r\n");
+        fs::write(&path, &crlf).unwrap();
+        repair_title(&path).unwrap();
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            after,
+            crlf.replace(
+                "title: \"enter\" closes the \"New Backlog Item\" dialog",
+                "title: '\"enter\" closes the \"New Backlog Item\" dialog'"
+            )
+        );
+    }
+
+    #[test]
+    fn repair_refuses_when_the_title_is_not_the_problem() {
+        let dir = temp_dir("sc-repair-other");
+        let path = dir.join("A-001.md");
+        let text = "---\nid: A-001\ntitle: fine\nstatus: OPEN\npriority: [oops\n---\n";
+        fs::write(&path, text).unwrap();
+        assert!(repair_title(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn repair_with_dashes_and_apostrophes_in_the_title() {
+        let dir = temp_dir("sc-repair-odd");
+        let path = ticket_with_title_line(&dir, "A-001", "title: \"it's --- odd\" really");
+        assert!(read_ticket(&path).unwrap().is_broken());
+        repair_title(&path).unwrap();
+        let t = read_ticket(&path).unwrap();
+        assert!(!t.is_broken());
+        assert_eq!(t.frontmatter.title, "\"it's --- odd\" really");
     }
 }

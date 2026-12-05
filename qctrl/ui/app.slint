@@ -9,6 +9,17 @@ export struct TicketData {
     milestone: string,
     body: string,
     priority-colour: color,
+    // The ticket's YAML could not be parsed, so it was read by the fallback
+    // reader (SB-035). `file` and `error` are shown in its detail.
+    broken: bool,
+    file: string,
+    error: string,
+}
+
+// A file in backlog/items that could not be shown as a ticket (SB-035).
+export struct UnreadableData {
+    name: string,
+    error: string,
 }
 
 component TicketCard inherits Rectangle {
@@ -22,7 +33,7 @@ component TicketCard inherits Rectangle {
 
     border-radius: 6px;
     border-width: 1px;
-    border-color: is-dragging ? #2563eb : Palette.border;
+    border-color: is-dragging ? #2563eb : ticket.broken ? #e05252 : Palette.border;
     background: is-dragging ? Palette.selection-background : Palette.control-background;
     height: 88px;
     opacity: is-dragging ? 0.5 : 1.0;
@@ -42,10 +53,29 @@ component TicketCard inherits Rectangle {
             spacing: 4px;
             alignment: start;
 
-            Text {
-                text: ticket.id;
-                font-size: 10px;
-                color: Palette.control-foreground.transparentize(0.4);
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: ticket.id;
+                    font-size: 10px;
+                    color: Palette.control-foreground.transparentize(0.4);
+                    vertical-alignment: center;
+                }
+                if ticket.broken : Rectangle {
+                    width: 96px;
+                    height: 14px;
+                    border-radius: 7px;
+                    background: #e05252;
+                    Text {
+                        text: "! Broken YAML";
+                        font-size: 9px;
+                        font-weight: 700;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
             }
             Text {
                 text: ticket.title;
@@ -355,6 +385,10 @@ component NewItemDialog inherits Rectangle {
 component EditItemDialog inherits Rectangle {
     in property <string> ticket-id: "";
     in property <string> ticket-status: "";
+    // Broken-YAML detail (SB-035): shown when the ticket was read by the fallback reader.
+    in property <bool> ticket-broken: false;
+    in property <string> ticket-file: "";
+    in property <string> ticket-error: "";
     in-out property <string> edit-title: "";
     in-out property <int> priority-index: 0;
     in-out property <int> type-index: 0;
@@ -393,6 +427,36 @@ component EditItemDialog inherits Rectangle {
                     font-size: 11px;
                     color: Palette.foreground.transparentize(0.3);
                     vertical-alignment: center;
+                }
+            }
+
+            if ticket-broken : Rectangle {
+                background: #e0525233;
+                border-width: 1px;
+                border-color: #e05252;
+                border-radius: 6px;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 2px;
+                    Text {
+                        text: "! Broken YAML in " + ticket-file;
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #e05252;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: ticket-error;
+                        font-size: 11px;
+                        color: Palette.foreground;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "The title is shown as written in the file. Saving offers to repair the title line first.";
+                        font-size: 11px;
+                        color: Palette.foreground.transparentize(0.3);
+                        wrap: word-wrap;
+                    }
                 }
             }
 
@@ -524,7 +588,7 @@ component MilestoneCard inherits Rectangle {
     height: 52px;
     border-radius: 6px;
     border-width: 1px;
-    border-color: is-dragging ? #2563eb : Palette.border;
+    border-color: is-dragging ? #2563eb : ticket.broken ? #e05252 : Palette.border;
     background: is-dragging ? Palette.selection-background : Palette.control-background;
     opacity: is-dragging ? 0.5 : muted ? 0.65 : 1.0;
 
@@ -544,9 +608,10 @@ component MilestoneCard inherits Rectangle {
             alignment: center;
 
             Text {
-                text: ticket.id + "  " + ticket.status;
+                text: (ticket.broken ? "! BROKEN YAML  " : "") + ticket.id + "  " + ticket.status;
                 font-size: 10px;
-                color: Palette.control-foreground.transparentize(0.4);
+                color: ticket.broken ? #e05252 : Palette.control-foreground.transparentize(0.4);
+                font-weight: ticket.broken ? 700 : 400;
                 overflow: elide;
             }
             Text {
@@ -760,7 +825,7 @@ component ConfirmDialog inherits Rectangle {
 
     Rectangle {
         width: 420px;
-        height: 190px;
+        height: 240px;
         border-radius: 10px;
         background: Palette.background;
         border-width: 1px;
@@ -870,6 +935,18 @@ export component AppWindow inherits Window {
     in property <[TicketData]> tickets-canceled: [];
     in property <[TicketData]> tickets-done: [];
 
+    // --- Unreadable files and title repair (SB-035) ---
+    // Files in backlog/items that cannot be shown as tickets. The banner under
+    // the header is visible whenever this is not empty.
+    in property <[UnreadableData]> unreadable-files: [];
+    in property <bool> edit-broken: false;
+    in property <string> edit-file: "";
+    in property <string> edit-parse-error: "";
+    in-out property <bool> repair-visible: false;
+    in property <string> repair-message: "";
+    callback repair-confirmed();
+    callback repair-cancelled();
+
     // --- Milestones (SB-012 prototype) ---
     // 0 = board, 1 = milestones view.
     in-out property <int> view: 0;
@@ -954,7 +1031,7 @@ export component AppWindow inherits Window {
     callback edit-confirmed(string, string, int, int, string, string);
     callback edit-cancelled();
 
-    in property <TicketData> drag-ghost-ticket: { id: "", title: "", status: "", priority: "", ticket-type: "", milestone: "", body: "", priority-colour: #aaaaaa };
+    in property <TicketData> drag-ghost-ticket: { id: "", title: "", status: "", priority: "", ticket-type: "", milestone: "", body: "", priority-colour: #aaaaaa, broken: false, file: "", error: "" };
 
     pure function col-status(col: string) -> string {
         col == "OPEN"              ? "OPEN" :
@@ -1226,6 +1303,34 @@ export component AppWindow inherits Window {
             }
         }
 
+        // Files that cannot be shown as tickets, always visible while there are any.
+        if unreadable-files.length > 0 : Rectangle {
+            background: #e0525233;
+            border-width: 1px;
+            border-color: #e05252;
+            border-radius: 6px;
+            height: min(unreadable-files.length * 34px + 30px, 150px);
+            ScrollView {
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+                    alignment: start;
+                    Text {
+                        text: "! " + unreadable-files.length + " file(s) in backlog/items could not be read and are not on the board:";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #e05252;
+                    }
+                    for f in unreadable-files : Text {
+                        text: f.name + " — " + f.error;
+                        font-size: 11px;
+                        color: Palette.foreground;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
         // The board and the milestones view share this area; only one is visible.
         Rectangle {
         vertical-stretch: 1;
@@ -1361,6 +1466,9 @@ export component AppWindow inherits Window {
         height: 100%;
         ticket-id: edit-id;
         ticket-status: edit-status;
+        ticket-broken: edit-broken;
+        ticket-file: edit-file;
+        ticket-error: edit-parse-error;
         edit-title <=> edit-title;
         priority-index <=> edit-priority-index;
         type-index <=> edit-type-index;
@@ -1387,5 +1495,15 @@ export component AppWindow inherits Window {
             close-milestone(confirm-close-name);
         }
         cancel => { confirm-close-visible = false; }
+    }
+
+    if repair-visible : ConfirmDialog {
+        width: 100%;
+        height: 100%;
+        title: "Repair the title line first?";
+        message: repair-message;
+        confirm-label: "Repair title line";
+        confirm => { repair-visible = false; repair-confirmed(); }
+        cancel => { repair-visible = false; repair-cancelled(); }
     }
 }
