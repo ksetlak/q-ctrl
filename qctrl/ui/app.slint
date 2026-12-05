@@ -157,10 +157,12 @@ component KanbanColumn inherits Rectangle {
     // Auto-scroll while dragging (SB-033): holding the cursor within 40px of the top
     // or bottom of the visible card list scrolls it 10px every 16ms. The cursor
     // position is taken in the same frame as local-y, so the drop indicator follows.
+    // When the visible list is shorter than 2× the zone, the mid-point splits the
+    // zones so they never both fire (closer half wins).
     private property <length> scroll-zone: 40px;
     private property <length> cursor-in-cards: drag-y - cards.absolute-position.y;
-    private property <bool> scroll-up-zone: cursor-in-cards < scroll-zone;
-    private property <bool> scroll-down-zone: cursor-in-cards > cards.visible-height - scroll-zone;
+    private property <bool> scroll-up-zone: cursor-in-cards < min(scroll-zone, cards.visible-height / 2);
+    private property <bool> scroll-down-zone: cursor-in-cards > max(cards.visible-height - scroll-zone, cards.visible-height / 2);
 
     // Scrolls only while this column is under a dragged card and the cursor is in a zone.
     Timer {
@@ -903,7 +905,8 @@ export component AppWindow inherits Window {
     in property <string> dialog-error: "";
 
     // --- Board scroll state (tracks the outer board ScrollView offsets) ---
-    private property <length> board-scroll-x: 0px;
+    // board-scroll-x is in-out so the drag tests can set a horizontal offset (AC6).
+    in-out property <length> board-scroll-x: 0px;
     private property <length> board-scroll-y: 0px;
 
     // --- Drag state ---
