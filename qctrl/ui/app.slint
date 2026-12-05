@@ -1071,6 +1071,53 @@ export component AppWindow inherits Window {
         y - 72px - 36px
     }
 
+    // --- Horizontal auto-scroll while dragging a card (SB-022) ---
+    // While a card is dragged and the cursor is within `auto-scroll-zone` of the
+    // left or right edge of the visible board (or milestones) area, a timer
+    // scrolls that area every `auto-scroll-tick`. The step grows from
+    // `auto-scroll-min-ramp` of `auto-scroll-max-step` at the inner border of the
+    // zone to the full step at (and beyond) the edge. The cursor's y must be
+    // inside the area, and the drag must have moved `auto-scroll-arm-distance`
+    // from where it was pressed, so a plain click near an edge never scrolls.
+    private property <length> auto-scroll-zone: 48px;
+    private property <length> auto-scroll-max-step: 12px;
+    private property <float> auto-scroll-min-ramp: 0.25;
+    private property <duration> auto-scroll-tick: 16ms;
+    private property <length> auto-scroll-arm-distance: 4px;
+
+    pure function auto-scroll-ramp(depth: float) -> length {
+        auto-scroll-max-step * (auto-scroll-min-ramp + (1 - auto-scroll-min-ramp) * min(1.0, depth))
+    }
+    // The change of the scroll offset for a cursor at (x, y) over an area
+    // (left, top, width, height): positive near the left edge (the content moves
+    // right), negative near the right edge, 0 elsewhere.
+    pure function auto-scroll-step(x: length, y: length, left: length, top: length, width: length, height: length) -> length {
+        y < top || y > top + height ? 0px :
+        x < left + auto-scroll-zone ? auto-scroll-ramp((left + auto-scroll-zone - x) / auto-scroll-zone) :
+        x > left + width - auto-scroll-zone ? -auto-scroll-ramp((x - (left + width - auto-scroll-zone)) / auto-scroll-zone) :
+        0px
+    }
+    // The offset after one step, kept between 0 and the far end of the content
+    // (0 when all of it fits).
+    pure function auto-scroll-clamp(offset: length, step: length, visible: length, viewport: length) -> length {
+        max(min(0px, visible - viewport), min(0px, offset + step))
+    }
+    pure function auto-scroll-armed() -> bool {
+        drag-id != "" && (abs(drag-x - drag-start-x) >= auto-scroll-arm-distance || abs(drag-y - drag-start-y) >= auto-scroll-arm-distance)
+    }
+    pure function board-next-x() -> length {
+        !auto-scroll-armed() || view != 0 ? board-scroll-x :
+        auto-scroll-clamp(board-scroll-x,
+            auto-scroll-step(drag-x, drag-y, board-scroll.absolute-position.x, board-scroll.absolute-position.y, board-scroll.width, board-scroll.height),
+            board-scroll.visible-width, board-scroll.viewport-width)
+    }
+    pure function ms-next-x() -> length {
+        !auto-scroll-armed() || view != 1 ? ms-scroll-x :
+        auto-scroll-clamp(ms-scroll-x,
+            auto-scroll-step(drag-x, drag-y, ms-scroll.absolute-position.x, ms-scroll.absolute-position.y, ms-scroll.width, ms-scroll.height),
+            ms-scroll.visible-width, ms-scroll.viewport-width)
+    }
+
     VerticalLayout {
         padding: 16px;
         spacing: 12px;
@@ -1272,6 +1319,23 @@ export component AppWindow inherits Window {
                 }
             }
         }
+        }
+    }
+
+    // Runs only while the visible area can still scroll in the cursor's direction.
+    // Afterwards the column under the cursor is looked up again, because it
+    // changed without the pointer moving.
+    Timer {
+        interval: auto-scroll-tick;
+        running: board-next-x() != board-scroll-x || ms-next-x() != ms-scroll-x;
+        triggered => {
+            if view == 0 {
+                board-scroll-x = board-next-x();
+                drag-hover-col = col-at(drag-x, drag-y);
+            } else {
+                ms-scroll-x = ms-next-x();
+                ms-hover-index = ms-col-index(drag-x, drag-y);
+            }
         }
     }
 

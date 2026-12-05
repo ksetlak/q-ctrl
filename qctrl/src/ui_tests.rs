@@ -1,7 +1,7 @@
 //! Drag tests for the milestones view (SB-012), the Enter key in the New
-//! Backlog Item dialog (SB-034), and the drag-threshold click-vs-drag behaviour
-//! (SB-016), run against Slint's testing backend with a fake window and fake
-//! pointer events.
+//! Backlog Item dialog (SB-034), the drag-threshold click-vs-drag behaviour
+//! (SB-016), and horizontal edge auto-scroll while dragging (SB-022), run
+//! against Slint's testing backend with a fake window and fake pointer events.
 //!
 //! They live in one test function because the testing backend can only be
 //! initialised once per process.
@@ -158,6 +158,8 @@ fn dragging_in_the_milestones_view() {
     milestones_click_vs_drag(&app);
     board_autoscroll(&app);
     new_item_enter(&app);
+    auto_scroll_board(&app);
+    auto_scroll_milestones(&app);
 }
 
 fn board_ticket(id: &str, status: &str, milestone: Option<&str>) -> crate::ticket::Ticket {
@@ -797,4 +799,266 @@ fn milestones_click_vs_drag(app: &AppWindow) {
     cards.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     assert_eq!(cards.len(), 3, "three cards: {cards:?}");
     check_card(app, &clicks, &drops, "A-1", cards[0], "milestones view");
+}
+
+/// Advance the fake clock by `n` auto-scroll ticks (16ms each).
+fn ticks(n: u32) {
+    for _ in 0..n {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(16));
+    }
+}
+
+type Rect = (f32, f32, f32, f32);
+
+/// Elements scrolled out of the window can be missing, hence the `Option`.
+fn find_rect(app: &AppWindow, id: &str) -> Option<Rect> {
+    let e = i_slint_backend_testing::ElementHandle::find_by_element_id(app, id).next()?;
+    let (p, z) = (e.absolute_position(), e.size());
+    Some((p.x, p.y, z.width, z.height))
+}
+
+fn rect_of(app: &AppWindow, id: &str) -> Rect {
+    find_rect(app, id).unwrap_or_else(|| panic!("element {id} exists"))
+}
+
+/// The first element of a component type, leftmost first.
+fn first_of(app: &AppWindow, type_name: &str) -> Rect {
+    let mut v: Vec<Rect> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, type_name)
+        .map(|e| (e.absolute_position(), e.size()))
+        .map(|(p, z)| (p.x, p.y, z.width, z.height))
+        .collect();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    *v.first().unwrap_or_else(|| panic!("a {type_name} exists"))
+}
+
+fn press(app: &AppWindow, x: f32, y: f32) {
+    let win = app.window();
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(x, y) });
+    win.dispatch_event(WindowEvent::PointerPressed { position: at(x, y), button: PointerEventButton::Left });
+    assert_eq!(app.get_drag_id(), "", "pressing alone picks nothing up");
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(x + 10.0, y) });
+}
+
+fn pointer_to(app: &AppWindow, x: f32, y: f32) {
+    app.window().dispatch_event(WindowEvent::PointerMoved { position: at(x, y) });
+}
+
+fn release(app: &AppWindow, x: f32, y: f32) {
+    app.window().dispatch_event(WindowEvent::PointerReleased { position: at(x, y), button: PointerEventButton::Left });
+}
+
+/// The board scrolls sideways while a card is dragged near its left or right
+/// edge (SB-022).
+fn auto_scroll_board(app: &AppWindow) {
+    app.window().set_size(slint::LogicalSize::new(1400.0, 800.0));
+    app.set_view(0);
+    app.set_board_all(true);
+    let tickets = vec![
+        board_ticket("A-1", "OPEN", Some("M1")),
+        board_ticket("A-2", "READY", Some("M1")),
+        board_ticket("A-4", "DONE", Some("M1")),
+    ];
+    populate_board(app, &tickets, std::path::Path::new("/nonexistent/milestones.yaml"));
+    let moves: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = moves.clone();
+    app.on_reorder_ticket(move |id, _after, status| sink.borrow_mut().push((id.to_string(), status.to_string())));
+    let weak = app.as_weak();
+    let all = tickets.clone();
+    app.on_drag_started_rust(move |id| {
+        if let Some(t) = all.iter().find(|t| t.frontmatter.id == id.as_str()) {
+            weak.unwrap().set_drag_ghost_ticket(to_ticket_data(t));
+        }
+    });
+
+    let area = rect_of(app, "AppWindow::board-scroll");
+    let (left, right) = (area.0, area.0 + area.2);
+    // The seven columns are 220 wide with 10 between; the one scrolled out of the
+    // window may be missing, so the other end gives the position.
+    let open_x = || match find_rect(app, "AppWindow::col-open") {
+        Some(o) => o.0,
+        None => rect_of(app, "AppWindow::col-done").0 - 6.0 * 230.0,
+    };
+    let done_right = || open_x() + 6.0 * 230.0 + 220.0;
+    let card_y = |app: &AppWindow| {
+        let c = i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "TicketCard")
+            .map(|e| (e.absolute_position(), e.size()))
+            .min_by(|a, b| a.0.x.total_cmp(&b.0.x))
+            .unwrap();
+        c.0.y + c.1.height / 2.0
+    };
+    let y = card_y(app);
+    let zone_y = y;
+    let start_x = open_x();
+    assert!(done_right() > right, "the board overflows: done ends at {}, area ends at {right}", done_right());
+
+    // No drag, no scrolling, even with the pointer in a zone.
+    pointer_to(app, right - 10.0, zone_y);
+    ticks(20);
+    assert_eq!(open_x(), start_x, "no scrolling without a drag");
+
+    // Right edge: scrolls while the pointer is held still, then stops at the end.
+    let first = first_of(app, "TicketCard");
+    let (px, py) = (first.0 + first.2 / 2.0, first.1 + first.3 / 2.0);
+    press(app, px, py);
+    assert_eq!(app.get_drag_id(), "A-1");
+    pointer_to(app, (left + right) / 2.0, zone_y);
+    ticks(20);
+    assert_eq!(open_x(), start_x, "no scrolling outside the zones");
+    pointer_to(app, right - 10.0, 20.0);
+    ticks(20);
+    assert_eq!(open_x(), start_x, "no scrolling above the board");
+    pointer_to(app, right - 10.0, zone_y);
+    ticks(5);
+    let after5 = open_x();
+    assert!(after5 < start_x, "scrolls right: {start_x} -> {after5}");
+    ticks(5);
+    let after10 = open_x();
+    assert!(after10 < after5, "keeps scrolling with the pointer held still: {after5} -> {after10}");
+    // The speed ramps up toward the edge.
+    pointer_to(app, right - 40.0, zone_y);
+    let slow = open_x();
+    ticks(1);
+    let slow_step = slow - open_x();
+    pointer_to(app, right - 2.0, zone_y);
+    let fast = open_x();
+    ticks(1);
+    let fast_step = fast - open_x();
+    assert!(slow_step > 0.0 && fast_step > slow_step, "slow step {slow_step}, fast step {fast_step}");
+    ticks(200);
+    let end = open_x();
+    assert!(end < start_x, "scrolled to the end");
+    ticks(20);
+    assert_eq!(open_x(), end, "stops at the end of the board");
+    assert!((done_right() - (right - 4.0)).abs() < 1.0, "the last column ends at the right edge: {} vs {right}", done_right());
+    // Drop without moving the pointer: lands on the column now under it.
+    pointer_to(app, right - 10.0, zone_y);
+    assert_eq!(app.get_drag_hover_col(), "DONE", "column under the pointer after scrolling");
+    release(app, right - 10.0, zone_y);
+    assert_eq!(moves.borrow().as_slice(), &[("A-1".to_string(), "DONE".to_string())]);
+    ticks(20);
+    assert_eq!(open_x(), end, "no scrolling after the drop");
+
+    // Left edge: pick up the card in the last column, scroll back to the start.
+    let last = i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "TicketCard")
+        .map(|e| (e.absolute_position(), e.size()))
+        .max_by(|a, b| a.0.x.total_cmp(&b.0.x))
+        .unwrap();
+    press(app, last.0.x + last.1.width / 2.0, last.0.y + last.1.height / 2.0);
+    assert_eq!(app.get_drag_id(), "A-4");
+    pointer_to(app, left + 10.0, zone_y);
+    ticks(5);
+    let back = open_x();
+    assert!(back > end, "scrolls left: {end} -> {back}");
+    ticks(200);
+    assert!((open_x() - (left + 4.0)).abs() < 1.0, "stops at the start of the board: {}", open_x());
+    assert_eq!(app.get_drag_hover_col(), "OPEN");
+    release(app, left + 10.0, zone_y);
+    assert_eq!(moves.borrow()[1], ("A-4".to_string(), "OPEN".to_string()));
+
+    // Everything fits: nothing scrolls.
+    app.window().set_size(slint::LogicalSize::new(2000.0, 800.0));
+    let wide = rect_of(app, "AppWindow::board-scroll");
+    let wide_right = wide.0 + wide.2;
+    let first = first_of(app, "TicketCard");
+    press(app, first.0 + first.2 / 2.0, first.1 + first.3 / 2.0);
+    let before = open_x();
+    pointer_to(app, wide_right - 10.0, zone_y);
+    ticks(20);
+    pointer_to(app, wide.0 + 10.0, zone_y);
+    ticks(20);
+    assert_eq!(open_x(), before, "nothing scrolls when all columns fit");
+    release(app, wide_right - 10.0, zone_y);
+    app.window().set_size(slint::LogicalSize::new(1400.0, 800.0));
+}
+
+/// The same in the milestones view.
+fn auto_scroll_milestones(app: &AppWindow) {
+    app.window().set_size(slint::LogicalSize::new(1400.0, 800.0));
+    app.set_view(1);
+    let names = ["M1", "M2", "M3", "M4", "M5", "M6"];
+    let mut cols: Vec<MilestoneData> = names.iter().map(|n| column(n, false, &[])).collect();
+    cols[0] = column("M1", false, &["A-1"]);
+    cols[5] = column("M6", false, &["A-9"]);
+    app.set_milestones(model(cols));
+    let moves: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = moves.clone();
+    app.on_move_to_milestone(move |id, to| sink.borrow_mut().push((id.to_string(), to.to_string())));
+    let weak = app.as_weak();
+    app.on_drag_started_rust(move |id| {
+        let mut t = ticket(&id);
+        t.milestone = if id == "A-9" { "M6" } else { "M1" }.into();
+        weak.unwrap().set_drag_ghost_ticket(t);
+    });
+
+    let area = rect_of(app, "AppWindow::ms-scroll");
+    let (left, right) = (area.0, area.0 + area.2);
+    let columns = || {
+        let mut v: Vec<Rect> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "MilestoneColumn")
+            .map(|e| (e.absolute_position(), e.size()))
+            .map(|(p, z)| (p.x, p.y, z.width, z.height))
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
+    };
+    let first_x = || columns()[0].0;
+    let last_right = || {
+        let c = *columns().last().unwrap();
+        c.0 + c.2
+    };
+    let start_x = first_x();
+    assert!(last_right() > right, "the milestones overflow: {} vs {right}", last_right());
+    let card = first_of(app, "MilestoneCard");
+    let zone_y = card.1 + card.3 / 2.0;
+
+    press(app, card.0 + card.2 / 2.0, zone_y);
+    assert_eq!(app.get_drag_id(), "A-1");
+    pointer_to(app, (left + right) / 2.0, zone_y);
+    ticks(20);
+    assert_eq!(first_x(), start_x, "no scrolling outside the zones");
+    pointer_to(app, right - 10.0, 20.0);
+    ticks(20);
+    assert_eq!(first_x(), start_x, "no scrolling above the milestones");
+    pointer_to(app, right - 10.0, zone_y);
+    ticks(5);
+    let after5 = first_x();
+    assert!(after5 < start_x, "scrolls right: {start_x} -> {after5}");
+    ticks(5);
+    assert!(first_x() < after5, "keeps scrolling with the pointer held still");
+    ticks(300);
+    let end = first_x();
+    ticks(20);
+    assert_eq!(first_x(), end, "stops at the end");
+    assert!((last_right() - (right - 4.0)).abs() < 1.0, "the last column ends at the right edge: {} vs {right}", last_right());
+    assert_eq!(app.get_ms_hover_index(), 5, "column under the pointer after scrolling");
+    release(app, right - 10.0, zone_y);
+    assert_eq!(moves.borrow().as_slice(), &[("A-1".to_string(), "M6".to_string())]);
+    ticks(20);
+    assert_eq!(first_x(), end, "no scrolling after the drop");
+
+    // Left edge, with the card in the last column.
+    let cards: Vec<Rect> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "MilestoneCard")
+        .map(|e| (e.absolute_position(), e.size()))
+        .map(|(p, z)| (p.x, p.y, z.width, z.height))
+        .collect();
+    let last = cards.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    press(app, last.0 + last.2 / 2.0, last.1 + last.3 / 2.0);
+    assert_eq!(app.get_drag_id(), "A-9");
+    pointer_to(app, left + 10.0, zone_y);
+    ticks(300);
+    assert!((first_x() - (left + 4.0)).abs() < 1.0, "stops at the start: {}", first_x());
+    assert_eq!(app.get_ms_hover_index(), 0);
+    release(app, left + 10.0, zone_y);
+    assert_eq!(moves.borrow()[1], ("A-9".to_string(), "M1".to_string()));
+
+    // Everything fits: nothing scrolls.
+    app.set_milestones(model(vec![column("M1", false, &["A-1"]), column("M2", false, &[])]));
+    let card = first_of(app, "MilestoneCard");
+    press(app, card.0 + card.2 / 2.0, zone_y);
+    let before = first_x();
+    pointer_to(app, right - 10.0, zone_y);
+    ticks(20);
+    pointer_to(app, left + 10.0, zone_y);
+    ticks(20);
+    assert_eq!(first_x(), before, "nothing scrolls when all columns fit");
+    release(app, left + 10.0, zone_y);
 }

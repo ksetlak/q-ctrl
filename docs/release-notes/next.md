@@ -12,6 +12,7 @@ Write for people who download the binary: one plain sentence per item, no intern
 - While dragging a card, hold near the top or bottom of a column to scroll its list so you can drop farther than the visible area. <!-- SB-033 -->
 - In the New Backlog Item dialog, pressing Enter in the title field creates the ticket when Create is enabled. <!-- SB-034 -->
 - Cards only start dragging after you move the pointer a little from where you pressed; a plain click still opens the edit dialog. <!-- SB-016 -->
+- While dragging a card, holding the pointer near the left or right edge of the board or Milestones view scrolls horizontally so you can drop on off-screen columns. <!-- SB-022 -->
 
 ## Known limits
 
