@@ -849,11 +849,20 @@ export component AppWindow inherits Window {
     callback close-milestone(string);
     callback reopen-milestone(string);
 
-    // Which milestone column is under window x. A column is 300px wide with
-    // 10px between, and the first one starts 20px from the window edge
-    // (16px window padding and 4px inner padding).
-    pure function ms-col-index(x: length) -> int {
-        max(0, min(milestones.length - 1, floor((x - ms-scroll-x - 20px) / 310px)))
+    // Which milestone column is under the window position (x, y), or -1 when
+    // it is over none: in a gap between columns, past the last column, left of
+    // the first, or outside the milestones area. A column is 300px wide with
+    // 10px between, and the first one starts 4px inside the scroll area
+    // (its padding).
+    pure function ms-rel-x(x: length) -> length {
+        x - ms-scroll.absolute-position.x - ms-scroll-x - 4px
+    }
+    pure function ms-col-index(x: length, y: length) -> int {
+        y < ms-scroll.absolute-position.y || y > ms-scroll.absolute-position.y + ms-scroll.height ? -1 :
+        ms-rel-x(x) < 0px ? -1 :
+        mod(ms-rel-x(x) / 1px, 310) >= 300 ? -1 :
+        floor(ms-rel-x(x) / 310px) >= milestones.length ? -1 :
+        floor(ms-rel-x(x) / 310px)
     }
 
     in-out property <bool> dialog-visible: false;
@@ -1146,21 +1155,21 @@ export component AppWindow inherits Window {
                 for m[i] in milestones : MilestoneColumn {
                     m: m;
                     dragged-id: drag-id;
-                    is-hover: ms-hover-index == i && m.droppable;
+                    is-hover: ms-hover-index == i && m.droppable && m.name != drag-ghost-ticket.milestone;
                     card-pressed(id, ax, ay) => {
                         drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay;
-                        ms-hover-index = ms-col-index(ax);
+                        ms-hover-index = ms-col-index(ax, ay);
                         drag-started-rust(id);
                     }
                     card-moved(ax, ay) => {
                         drag-x = ax; drag-y = ay;
-                        ms-hover-index = ms-col-index(ax);
+                        ms-hover-index = ms-col-index(ax, ay);
                     }
                     card-released(ax, ay) => {
                         if drag-id != "" {
                             if abs(ax - drag-start-x) < 4px && abs(ay - drag-start-y) < 4px { card-clicked(drag-id); }
-                            else if milestones[ms-col-index(ax)].droppable {
-                                move-to-milestone(drag-id, milestones[ms-col-index(ax)].name);
+                            else if ms-col-index(ax, ay) >= 0 && milestones[ms-col-index(ax, ay)].droppable {
+                                move-to-milestone(drag-id, milestones[ms-col-index(ax, ay)].name);
                             }
                             drag-id = ""; ms-hover-index = -1;
                         }

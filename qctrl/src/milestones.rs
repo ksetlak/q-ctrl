@@ -1,4 +1,4 @@
-//! Milestones (SB-012 prototype).
+//! Milestones (SB-012).
 //!
 //! A ticket belongs to a milestone through its `milestone` field. What the
 //! tickets can't say is the order of the milestones and whether one is closed,
@@ -13,13 +13,16 @@
 //!
 //! The order in the file is the order of the milestones. A milestone that
 //! tickets mention but the file doesn't is added after the listed ones, in
-//! natural order (M2 before M10). A missing file means no milestone is closed.
+//! natural order (M2 before M10). A missing or unreadable file means no
+//! milestone is closed. See ADR-0005.
 
 use crate::ticket::Ticket;
 use serde::Deserialize;
 use std::cmp::Ordering;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
+use log::warn;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MilestoneEntry {
@@ -34,15 +37,40 @@ struct FileShape {
     milestones: Vec<MilestoneEntry>,
 }
 
-/// Read the milestone file. A missing or unreadable file gives an empty list.
+/// The text of the milestone file that was last reported as unreadable, so the
+/// same broken file is reported once and not on every refresh.
+static LAST_REPORTED: Mutex<Option<String>> = Mutex::new(None);
+
+fn report_once(path: &Path, text: &str, error: &str) -> bool {
+    let mut last = LAST_REPORTED.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_deref() == Some(text) {
+        return false;
+    }
+    warn!("Could not parse {:?}, treating it as missing: {}", path, error);
+    *last = Some(text.to_string());
+    true
+}
+
+/// Read the milestone file. A missing or unparseable file gives an empty list
+/// (an unparseable one is reported once in the log). Names are trimmed, and
+/// entries with an empty name or a name already listed are dropped.
 pub fn read_file(path: &Path) -> Vec<MilestoneEntry> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
     };
     match serde_yaml::from_str::<FileShape>(&text) {
-        Ok(shape) => shape.milestones,
+        Ok(shape) => {
+            let mut entries: Vec<MilestoneEntry> = Vec::new();
+            for e in shape.milestones {
+                let name = e.name.trim().to_string();
+                if !name.is_empty() && !entries.iter().any(|x| x.name == name) {
+                    entries.push(MilestoneEntry { name, closed: e.closed });
+                }
+            }
+            entries
+        }
         Err(e) => {
-            eprintln!("Warning: could not parse {:?}: {}", path, e);
+            report_once(path, &text, &e.to_string());
             Vec::new()
         }
     }
@@ -63,7 +91,16 @@ pub fn write_file(path: &Path, entries: &[MilestoneEntry]) -> Result<(), String>
             out.push_str("    closed: true\n");
         }
     }
-    fs::write(path, out).map_err(|e| format!("Cannot write {:?}: {}", path, e))
+    // Write a temporary file next to the target and rename it over the target,
+    // so an interrupted write never leaves half a file.
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
+    fs::write(&tmp, out).map_err(|e| format!("Cannot write {:?}: {}", tmp, e))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Cannot write {:?}: {}", path, e)
+    })
 }
 
 /// Compare two names so that runs of digits compare as numbers.
@@ -320,6 +357,87 @@ mod tests {
         write_file(&path, &entries).unwrap();
         assert_eq!(read_file(&path), entries);
         let _ = fs::remove_file(&path);
+    }
+
+    fn temp_file(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("qctrl-ms-{}-{}", std::process::id(), name));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("milestones.yaml")
+    }
+
+    #[test]
+    fn names_are_trimmed_and_empty_or_repeated_names_are_ignored() {
+        let path = temp_file("names");
+        fs::write(
+            &path,
+            "milestones:\n  - name: \"  M1  \"\n    closed: true\n  - name: \"\"\n  - name: \"   \"\n  - name: M1\n  - name: M2\n",
+        )
+        .unwrap();
+        assert_eq!(read_file(&path), vec![entry("M1", true), entry("M2", false)]);
+    }
+
+    #[test]
+    fn an_unparseable_file_counts_as_missing_and_is_reported_once() {
+        let path = temp_file("broken");
+        let text = format!("milestones: [unclosed {}", std::process::id());
+        fs::write(&path, &text).unwrap();
+        assert!(read_file(&path).is_empty());
+        assert!(read_file(&path).is_empty());
+        // Already reported by the two reads above: a third report is refused.
+        assert!(!report_once(&path, &text, "again"));
+        // A different broken text is a new report.
+        assert!(report_once(&path, "milestones: [other", "other"));
+    }
+
+    #[test]
+    fn an_unparseable_file_is_replaced_when_something_is_closed() {
+        let path = temp_file("replace");
+        fs::write(&path, "not: [valid").unwrap();
+        write_file(&path, &[entry("M1", true)]).unwrap();
+        assert_eq!(read_file(&path), vec![entry("M1", true)]);
+    }
+
+    #[test]
+    fn writing_leaves_no_temporary_file_and_replaces_the_old_content() {
+        let path = temp_file("atomic");
+        write_file(&path, &[entry("M1", false), entry("M2", false)]).unwrap();
+        write_file(&path, &[entry("M2", true)]).unwrap();
+        assert_eq!(read_file(&path), vec![entry("M2", true)]);
+        let names: Vec<String> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["milestones.yaml".to_string()]);
+    }
+
+    #[test]
+    fn a_failed_write_reports_an_error_and_keeps_the_old_file() {
+        let path = temp_file("failed");
+        write_file(&path, &[entry("M1", false)]).unwrap();
+        // A directory with the temporary file's name makes the write fail.
+        let tmp = path.with_file_name("milestones.yaml.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(write_file(&path, &[entry("M9", true)]).is_err());
+        assert_eq!(read_file(&path), vec![entry("M1", false)]);
+    }
+
+    #[test]
+    fn the_saved_file_lists_every_named_milestone_in_order_but_not_the_unassigned_group() {
+        let tickets = vec![
+            ticket("A-1", "OPEN", Some("M2")),
+            ticket("A-2", "DONE", Some("M1")),
+            ticket("A-3", "OPEN", None),
+        ];
+        let views = build(&tickets, &[entry("M1", true)]);
+        assert_eq!(entries_of(&views), vec![entry("M1", true), entry("M2", false)]);
+    }
+
+    #[test]
+    fn a_milestone_with_no_tickets_can_be_closed() {
+        let views = build(&[], &[entry("empty", false)]);
+        assert_eq!(views.len(), 1);
+        assert!(views[0].can_close());
     }
 
     #[test]
