@@ -27,12 +27,14 @@ default: build
 # Debug build — fast iteration
 build:
     cd "{{src_dir}}" && cargo build
+    rm -f "{{dest}}"
     cp "{{src_dir}}/target/debug/{{built}}" "{{dest}}"
     @echo "Binary copied to: {{dest}}"
 
 # Release build — optimised, for distribution
 release:
     cd "{{src_dir}}" && cargo build --release
+    rm -f "{{dest}}"
     cp "{{src_dir}}/target/release/{{built}}" "{{dest}}"
     @echo "Binary copied to: {{dest}}"
 
