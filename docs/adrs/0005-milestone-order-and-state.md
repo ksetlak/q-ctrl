@@ -1,6 +1,6 @@
 # ADR-0005: Milestone order and state live in backlog/milestones.yaml
 
-**Status**: DRAFT  
+**Status**: ACCEPTED  
 **Date**: 2026-12-05  
 **Deciders**: Krzysiek Setlak (@ksetlak)
 
@@ -93,3 +93,4 @@ None. Two were settled by the operator on 2026-12-05:
 |------|--------|--------|---------|
 | 2026-12-05 | Krzysiek (draft prepared with AI assistance) | Initial draft | 1.0 |
 | 2026-12-05 | Krzysiek (prepared with AI assistance) | A broken file is kept as a backup before it is replaced (rule 4, instead of losing its content). Both open questions settled. | 1.1 |
+| 2026-12-05 | Krzysiek | Accepted by the operator | 1.1 |
