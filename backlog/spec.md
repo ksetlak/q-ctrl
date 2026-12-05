@@ -70,6 +70,29 @@ User preferences (e.g. theme) stored at `~/.config/scaffold-app/config.toml`. Wh
 
 App creates new tickets by copying `_template.md`, assigning the next available ID, and opening the edit view.
 
+### Frontmatter writing (titles and fields)
+
+Dialogs never write typed text straight into a file. One function (`yaml_scalar`) turns a value into the text after `key: `. It writes the value plain only when reading that line back with `serde_yaml` yields exactly the same text (as a string). Otherwise it wraps the value in single quotes and doubles every single quote inside. Line breaks become spaces (a title is one line). Create and edit paths, and every field they write (`title`, `priority`, `type`, `milestone`), go through this. So a title such as `"enter" closes the "New Backlog Item" dialog` is stored as `title: '"enter" closes the "New Backlog Item" dialog'` and shows on the board exactly as typed. A value that needs no quoting stays plain; editing a ticket without changing a field leaves that field's line unchanged, byte for byte.
+
+### Frontmatter splitting
+
+The open and close `---` markers are whole delimiter lines only (`---` with optional trailing newline/CRLF). A `---` sequence inside a title or body does not end the frontmatter.
+
+### Next ticket ID
+
+`next_ticket_id` takes the highest number from either a ticket's `id` field or its file name (`SB-034.md`) in `backlog/items/` and `backlog/archive/`. A file that cannot be parsed still keeps its number taken, so Create never proposes an ID that already exists as a file.
+
+### Broken and unreadable ticket files
+
+No `.md` file in `backlog/items/` is skipped silently. Each problem file is reported once per load (not once per internal read).
+
+- **Broken YAML, but `id` and `status` readable:** a fallback reader takes those lines (and `title`, `priority`, and other simple fields) as plain text. The title is everything after `title:`, trimmed, so a leading quotation mark displays as written. The card stays in its status column with a red border and a "! Broken YAML" mark. Opening it shows the file name and the parse error, and notes that saving will offer a repair first.
+- **Unreadable (`id` or `status` missing, no frontmatter, or the file cannot be read):** the file is not a board card. A banner above the board lists each such file by name with its error.
+
+### Title-line repair
+
+Editing or moving a flagged (broken) card first offers to repair its title line. Confirming rewrites only that line through `yaml_scalar` (using the raw text after `title:`), leaving every other byte of the file untouched, then retries the pending action. Declining changes nothing. The app never writes into a broken file without that step. Repair is limited to the title line; other parse errors are out of scope.
+
 ---
 
 ## Open Questions

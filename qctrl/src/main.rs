@@ -8,7 +8,10 @@ mod ui_tests;
 use std::sync::{Arc, Mutex};
 use prompts::DialogPrompts;
 use root::{open_debug_log, resolve_root, working_dir, RootOutcome};
-use ticket::{apply_drop, create_ticket_in_column, load_tickets, next_ticket_id, write_fields, EditFields, Ticket};
+use ticket::{
+    apply_drop, create_ticket_in_column_with, load_all, next_ticket_id, repair_title, write_fields, EditFields,
+    NewTicketText, Ticket, UnreadableFile,
+};
 use log::{debug, info, warn};
 
 slint::include_modules!();
@@ -31,7 +34,63 @@ fn to_ticket_data(t: &Ticket) -> TicketData {
         milestone: t.frontmatter.milestone.clone().unwrap_or_default().into(),
         body: t.body.clone().into(),
         priority_colour: priority_colour(&t.frontmatter.priority),
+        broken: t.is_broken(),
+        file: t.file_name().into(),
+        error: t.parse_error.clone().unwrap_or_default().into(),
     }
+}
+
+/// What the user was doing when a flagged ticket stopped them to offer a
+/// repair of its title line. After the repair the same action runs again.
+#[derive(Clone)]
+enum PendingAction {
+    Reorder { dragged_id: String, after_id: String, column_status: String },
+    MoveToMilestone { id: String, target: String },
+    Edit { id: String, title: String, priority_idx: i32, type_idx: i32, milestone: String, body: String },
+}
+
+/// The ticket with this id, if it is flagged as having broken YAML.
+fn broken_ticket(tickets: &[Ticket], id: &str) -> Option<Ticket> {
+    tickets.iter().find(|t| t.frontmatter.id == id && t.is_broken()).cloned()
+}
+
+/// Ask whether to repair a flagged ticket's title line before `action` goes ahead.
+/// Nothing is written until the user agrees.
+fn offer_repair(app: &AppWindow, pending: &Mutex<Option<PendingAction>>, ticket: &Ticket, action: PendingAction) {
+    info!("Offering to repair the title line of {}", ticket.frontmatter.id);
+    *pending.lock().unwrap() = Some(action);
+    app.set_repair_message(
+        format!(
+            "{} cannot be parsed as YAML: {}\n\nRepair rewrites only its title line, quoting it. Declining changes nothing.",
+            ticket.file_name(),
+            ticket.parse_error.clone().unwrap_or_default()
+        )
+        .into(),
+    );
+    app.set_repair_visible(true);
+}
+
+/// Load the items folder again, keep the tickets, show the board and the list
+/// of unreadable files.
+fn reload(
+    app: &AppWindow,
+    items_dir: &std::path::Path,
+    tickets: &Mutex<Vec<Ticket>>,
+    milestones_path: &std::path::Path,
+) {
+    let loaded = load_all(items_dir);
+    *tickets.lock().unwrap() = loaded.tickets;
+    app.set_unreadable_files(unreadable_model(&loaded.unreadable));
+    populate_board(app, &tickets.lock().unwrap(), milestones_path);
+}
+
+fn unreadable_model(files: &[UnreadableFile]) -> slint::ModelRc<UnreadableData> {
+    slint::ModelRc::new(slint::VecModel::from(
+        files
+            .iter()
+            .map(|f| UnreadableData { name: f.name.clone().into(), error: f.error.clone().into() })
+            .collect::<Vec<_>>(),
+    ))
 }
 
 fn filter_model(tickets: &[Ticket], status: &str) -> slint::ModelRc<TicketData> {
@@ -166,10 +225,11 @@ fn main() {
     info!("template_path: {:?}", template_path);
     info!("answers_path:   {:?}", answers_path);
 
-    let tickets = Arc::new(Mutex::new(load_tickets(&items_dir)));
+    let tickets: Arc<Mutex<Vec<Ticket>>> = Arc::new(Mutex::new(Vec::new()));
+    let pending: Arc<Mutex<Option<PendingAction>>> = Arc::new(Mutex::new(None));
 
     let app = AppWindow::new().expect("Failed to create application window");
-    populate_board(&app, &tickets.lock().unwrap(), &milestones_path);
+    reload(&app, &items_dir, &tickets, &milestones_path);
 
     // --- New item: requested (compute next ID) ---
     {
@@ -221,19 +281,12 @@ fn main() {
             let next_id = next_ticket_id(&key, digits, &items_dir_c, &archive_dir_c);
             info!("Creating ticket {} (title={:?}, priority={})", next_id, title, priority);
 
-            match create_ticket_in_column(&next_id, &items_dir_c, &template_path_c, &open_column) {
+            // Title and priority are written through the YAML scalar writer,
+            // in the same write that creates the file.
+            let text = NewTicketText { title: title.as_str(), priority: priority.as_str() };
+            match create_ticket_in_column_with(&next_id, &items_dir_c, &template_path_c, &open_column, Some(text)) {
                 Ok(path) => {
                     info!("Created {:?}", path);
-                    if let Ok(content) = std::fs::read_to_string(&path) {
-                        let patched = content
-                            .replacen(
-                                "title: Short imperative title (≤ 100 characters)",
-                                &format!("title: {}", title),
-                                1,
-                            )
-                            .replacen("priority: must", &format!("priority: {}", priority), 1);
-                        let _ = std::fs::write(&path, patched);
-                    }
                     // On the "Current milestone" board a new ticket joins the
                     // current milestone, so it doesn't vanish at once. On
                     // "All tasks" it keeps the template's milestone.
@@ -243,9 +296,7 @@ fn main() {
                             warn!("Could not set milestone {:?} on {}: {}", current, next_id, e);
                         }
                     }
-                    let fresh = load_tickets(&items_dir_c);
-                    *tickets_c.lock().unwrap() = fresh;
-                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
+                    reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
                     app.set_dialog_visible(false);
                 }
                 Err(e) => {
@@ -286,6 +337,7 @@ fn main() {
         let items_dir_c = items_dir.clone();
         let tickets_c = tickets.clone();
         let milestones_path_c = milestones_path.clone();
+        let pending_c = pending.clone();
         app.on_reorder_ticket(move |dragged_id, after_id, column_status| {
             let app = match app_weak.upgrade() {
                 Some(a) => a,
@@ -305,6 +357,14 @@ fn main() {
 
             let locked = tickets_c.lock().unwrap();
 
+            // A flagged card is not written until its title line is repaired.
+            if let Some(t) = broken_ticket(&locked, &dragged_id) {
+                drop(locked);
+                let action = PendingAction::Reorder { dragged_id, after_id, column_status };
+                offer_repair(&app, &pending_c, &t, action);
+                return;
+            }
+
             // Tickets currently in the target column, in display order.
             let column_tickets: Vec<Ticket> = locked
                 .iter()
@@ -318,9 +378,7 @@ fn main() {
             match apply_drop(&items_dir_c, &dragged_id, &after_id, &column_status, &column_tickets) {
                 Ok(order) => {
                     info!("Dropped {} in {} @ {:.6}", dragged_id, column_status, order);
-                    let fresh = load_tickets(&items_dir_c);
-                    *tickets_c.lock().unwrap() = fresh;
-                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
+                    reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
                 }
                 Err(e) => warn!("Drop failed: {}", e),
             }
@@ -333,6 +391,7 @@ fn main() {
         let items_dir_c = items_dir.clone();
         let tickets_c = tickets.clone();
         let milestones_path_c = milestones_path.clone();
+        let pending_c = pending.clone();
         app.on_move_to_milestone(move |id, target| {
             let app = match app_weak.upgrade() {
                 Some(a) => a,
@@ -356,6 +415,7 @@ fn main() {
             }).unwrap_or(false);
             let file = milestones::read_file(&milestones_path_c);
             let views = milestones::build(&locked, &file);
+            let flagged = broken_ticket(&locked, &id);
             drop(locked);
             let target_open = views.iter().any(|v| v.name == target && v.droppable());
             if !allowed || !target_open {
@@ -363,11 +423,16 @@ fn main() {
                 return;
             }
 
+            // A flagged card is not written until its title line is repaired.
+            if let Some(t) = flagged {
+                offer_repair(&app, &pending_c, &t, PendingAction::MoveToMilestone { id, target });
+                return;
+            }
+
             info!("Moving {} to milestone {:?}", id, target);
             match ticket::write_milestone(&items_dir_c.join(format!("{}.md", id)), &target) {
                 Ok(()) => {
-                    *tickets_c.lock().unwrap() = load_tickets(&items_dir_c);
-                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
+                    reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
                 }
                 Err(e) => warn!("Move failed: {}", e),
             }
@@ -477,6 +542,9 @@ fn main() {
                 app.set_edit_type_index(type_index(&t.frontmatter.ticket_type));
                 app.set_edit_milestone(t.frontmatter.milestone.clone().unwrap_or_default().into());
                 app.set_edit_body(t.body.clone().into());
+                app.set_edit_broken(t.is_broken());
+                app.set_edit_file(t.file_name().into());
+                app.set_edit_parse_error(t.parse_error.clone().unwrap_or_default().into());
                 app.set_edit_error("".into());
                 app.set_edit_visible(true);
             }
@@ -489,11 +557,26 @@ fn main() {
         let items_dir_c = items_dir.clone();
         let tickets_c = tickets.clone();
         let milestones_path_c = milestones_path.clone();
+        let pending_c = pending.clone();
         app.on_edit_confirmed(move |id, title, priority_idx, type_idx, milestone, body| {
             let app = match app_weak.upgrade() {
                 Some(a) => a,
                 None => return,
             };
+            // A flagged card is not written until its title line is repaired.
+            let flagged = broken_ticket(&tickets_c.lock().unwrap(), id.as_str());
+            if let Some(t) = flagged {
+                let action = PendingAction::Edit {
+                    id: id.to_string(),
+                    title: title.to_string(),
+                    priority_idx,
+                    type_idx,
+                    milestone: milestone.to_string(),
+                    body: body.to_string(),
+                };
+                offer_repair(&app, &pending_c, &t, action);
+                return;
+            }
             let priority = PRIORITY_MODEL.get(priority_idx as usize).copied().unwrap_or("must");
             let ticket_type = TYPE_MODEL.get(type_idx as usize).copied().unwrap_or("feature");
             let path = items_dir_c.join(format!("{}.md", id));
@@ -507,9 +590,7 @@ fn main() {
             match write_fields(&path, &fields) {
                 Ok(()) => {
                     info!("Edited ticket {} (priority={}, type={})", id, priority, ticket_type);
-                    let fresh = load_tickets(&items_dir_c);
-                    *tickets_c.lock().unwrap() = fresh;
-                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
+                    reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
                     app.set_edit_visible(false);
                 }
                 Err(e) => {
@@ -517,6 +598,68 @@ fn main() {
                     app.set_edit_error(e.into());
                 }
             }
+        });
+    }
+
+    // --- Repair of a flagged ticket's title line: agreed or declined ---
+    {
+        let app_weak = app.as_weak();
+        let items_dir_c = items_dir.clone();
+        let tickets_c = tickets.clone();
+        let milestones_path_c = milestones_path.clone();
+        let pending_c = pending.clone();
+        app.on_repair_confirmed(move || {
+            let app = match app_weak.upgrade() {
+                Some(a) => a,
+                None => return,
+            };
+            let action = match pending_c.lock().unwrap().take() {
+                Some(a) => a,
+                None => return,
+            };
+            let id = match &action {
+                PendingAction::Reorder { dragged_id, .. } => dragged_id.clone(),
+                PendingAction::MoveToMilestone { id, .. } => id.clone(),
+                PendingAction::Edit { id, .. } => id.clone(),
+            };
+            let path = items_dir_c.join(format!("{}.md", id));
+            match repair_title(&path) {
+                Ok(()) => {
+                    info!("Repaired the title line of {}", id);
+                    reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
+                }
+                Err(e) => {
+                    warn!("Repair of {} failed: {}", id, e);
+                    app.set_edit_error(e.into());
+                    return;
+                }
+            }
+            // The card is no longer flagged, so the action goes through now.
+            match action {
+                PendingAction::Reorder { dragged_id, after_id, column_status } => {
+                    app.invoke_reorder_ticket(dragged_id.into(), after_id.into(), column_status.into());
+                }
+                PendingAction::MoveToMilestone { id, target } => {
+                    app.invoke_move_to_milestone(id.into(), target.into());
+                }
+                PendingAction::Edit { id, title, priority_idx, type_idx, milestone, body } => {
+                    app.invoke_edit_confirmed(
+                        id.into(),
+                        title.into(),
+                        priority_idx,
+                        type_idx,
+                        milestone.into(),
+                        body.into(),
+                    );
+                }
+            }
+        });
+    }
+    {
+        let pending_c = pending.clone();
+        app.on_repair_cancelled(move || {
+            // Declined: nothing was written, and nothing will be.
+            *pending_c.lock().unwrap() = None;
         });
     }
 

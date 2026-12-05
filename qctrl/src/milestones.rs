@@ -301,6 +301,7 @@ mod tests {
             },
             body: String::new(),
             path: std::path::PathBuf::new(),
+            parse_error: None,
         }
     }
 
