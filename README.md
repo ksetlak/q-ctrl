@@ -94,6 +94,10 @@ The compiled binary lands at the repo root as `qctrl-app`. The `-app` suffix kee
 
 On Windows, run `just` from Git Bash. Local builds land as `qctrl-app.exe`. This has not been tested on Windows yet. To use your build with another Scaffold project, copy it to a folder on your PATH as `qctrl`, then run `qctrl` from that project's root.
 
+### Releasing
+
+Releases are built by GitHub Actions when a `v*` tag is pushed, and the release notes are written by hand from [docs/release-notes/next.md](docs/release-notes/next.md). See [docs/releasing.md](docs/releasing.md) for the steps.
+
 ---
 
 ## Backlog format
