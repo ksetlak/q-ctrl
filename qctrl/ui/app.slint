@@ -154,6 +154,29 @@ component KanbanColumn inherits Rectangle {
     // local-y: drag position relative to the top of the cards area, plus scroll offset.
     private property <length> local-y: drag-y - cards-area-top - sv-viewport-y;
 
+    // Auto-scroll while dragging (SB-033): holding the cursor within 40px of the top
+    // or bottom of the visible card list scrolls it 10px every 16ms. The cursor
+    // position is taken in the same frame as local-y, so the drop indicator follows.
+    private property <length> scroll-zone: 40px;
+    private property <length> cursor-in-cards: drag-y - cards.absolute-position.y;
+    private property <bool> scroll-up-zone: cursor-in-cards < scroll-zone;
+    private property <bool> scroll-down-zone: cursor-in-cards > cards.visible-height - scroll-zone;
+
+    // Scrolls only while this column is under a dragged card and the cursor is in a zone.
+    Timer {
+        interval: 16ms;
+        running: root.is-hover && root.dragged-id != "" && (root.scroll-up-zone || root.scroll-down-zone);
+        triggered => {
+            // The two-way viewport-y binding is never clamped by the ScrollView, so clamp here:
+            // a list that fits (viewport-height <= visible-height) stays at 0.
+            if (root.scroll-up-zone) {
+                root.sv-viewport-y = min(0px, root.sv-viewport-y + 10px);
+            } else {
+                root.sv-viewport-y = max(min(0px, cards.visible-height - cards.viewport-height), root.sv-viewport-y - 10px);
+            }
+        }
+    }
+
     pure function card-slot-height() -> length { 88px + 6px }
     pure function drop-index() -> int {
         max(0, min(tickets.length, floor(local-y / card-slot-height())))
@@ -194,7 +217,7 @@ component KanbanColumn inherits Rectangle {
             }
         }
 
-        ScrollView {
+        cards := ScrollView {
             vertical-stretch: 1;
             viewport-y <=> root.sv-viewport-y;
 

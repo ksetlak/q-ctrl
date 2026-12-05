@@ -145,6 +145,7 @@ fn dragging_in_the_milestones_view() {
 
     board_switch(&app);
     board_drops(&app);
+    board_autoscroll(&app);
 }
 
 fn board_ticket(id: &str, status: &str, milestone: Option<&str>) -> crate::ticket::Ticket {
@@ -275,5 +276,165 @@ fn board_drops(app: &AppWindow) {
             Some(s) => assert_eq!(got, vec![("A-1".to_string(), s.to_string())], "{label}: drop: {note}"),
             None => assert!(got.is_empty(), "{label}: nothing changes, got {got:?}: {note}"),
         }
+    }
+}
+
+/// While a card is dragged, holding the cursor near the top or bottom of a column
+/// scrolls that column's card list (SB-033).
+fn board_autoscroll(app: &AppWindow) {
+    use i_slint_backend_testing::{mock_elapsed_time, ElementHandle};
+    use std::time::Duration;
+
+    let win = app.window();
+    // All seven columns must be inside the window.
+    win.set_size(slint::LogicalSize::new(1800.0, 800.0));
+    app.set_view(0);
+    app.set_board_all(true);
+    let statuses = ["OPEN", "READY", "ON-HOLD", "IN_PROGRESS", "AWAITING_OPERATOR", "CANCELED", "DONE"];
+    let mut tickets = Vec::new();
+    for (k, status) in statuses.iter().enumerate() {
+        // Column 6 (DONE) holds one card only: a list that fits must not move.
+        let n = if k == 6 { 1 } else { 15 };
+        for i in 0..n {
+            tickets.push(board_ticket(&format!("C{k}-{i:02}"), status, Some("M1")));
+        }
+    }
+    populate_board(app, &tickets, std::path::Path::new("/nonexistent/milestones.yaml"));
+
+    let reorders: Rc<RefCell<Vec<(String, String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = reorders.clone();
+    app.on_reorder_ticket(move |id, after, status| sink.borrow_mut().push((id.to_string(), after.to_string(), status.to_string())));
+    let weak = app.as_weak();
+    let all = tickets.clone();
+    app.on_drag_started_rust(move |id| {
+        if let Some(t) = all.iter().find(|t| t.frontmatter.id == id.as_str()) {
+            weak.unwrap().set_drag_ghost_ticket(to_ticket_data(t));
+        }
+    });
+
+    let mut cols: Vec<(f32, f32, f32, f32)> = ElementHandle::find_by_element_type_name(app, "KanbanColumn")
+        .map(|e| {
+            let (p, z) = (e.absolute_position(), e.size());
+            (p.x, p.y, z.width, z.height)
+        })
+        .collect();
+    cols.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(cols.len(), 7, "seven columns: {cols:?}");
+    // y of every card of column k that the testing backend lists (cards far outside
+    // the visible list are not listed), top to bottom.
+    let card_ys = |k: usize| -> Vec<f32> {
+        let mut ys: Vec<f32> = ElementHandle::find_by_element_type_name(app, "TicketCard")
+            .map(|e| (e.absolute_position(), e.size()))
+            .filter(|(p, z)| p.x + z.width / 2.0 > cols[k].0 && p.x + z.width / 2.0 < cols[k].0 + cols[k].2)
+            .map(|(p, _)| p.y)
+            .collect();
+        ys.sort_by(|a, b| a.total_cmp(b));
+        ys
+    };
+    // Advance the mock clock one 16ms tick at a time and return how far (px, negative =
+    // scrolled down) the first listed card of column k moved. The first listed card
+    // changes when one scrolls out of the list, so every step is read modulo a slot.
+    let advance = |k: usize, n: u32| -> f32 {
+        let mut total = 0.0;
+        let mut prev = card_ys(k)[0];
+        for _ in 0..n {
+            mock_elapsed_time(Duration::from_millis(16));
+            let cur = card_ys(k)[0];
+            let mut d = cur - prev;
+            while d > 47.0 { d -= 94.0; }
+            while d < -47.0 { d += 94.0; }
+            total += d;
+            prev = cur;
+        }
+        total
+    };
+    let centre_x = |k: usize| cols[k].0 + cols[k].2 / 2.0;
+    // Plain clock ticks, for the long scrolls that are not measured step by step.
+    let tick = |n: u32| {
+        for _ in 0..n {
+            mock_elapsed_time(Duration::from_millis(16));
+        }
+    };
+    let start: Vec<Vec<f32>> = (0..7).map(card_ys).collect();
+    assert!(start[0].len() >= 6, "the first column lists several cards: {cols:?} {start:?}");
+    assert_eq!(start[6].len(), 1);
+    let cards_top = |k: usize| cols[k].1 + 38.0; // where slot 0 starts
+
+    for k in 0..7 {
+        // The card is picked up in the neighbouring column, so the scrolled column is not the source.
+        let src = (k + 1) % 7;
+        let (press_x, press_y) = (centre_x(src), start[src][0] + 30.0);
+        let (x, bottom_y, top_y) = (centre_x(k), cols[k].1 + cols[k].3 - 12.0, cols[k].1 + 12.0);
+        let mid = (x, cols[k].1 + cols[k].3 / 2.0);
+        let note = format!("column {k}: columns {cols:?}");
+        let before = reorders.borrow().len();
+        let press = || {
+            win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
+            win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+        };
+
+        press();
+        assert_eq!(app.get_drag_id().to_string(), format!("C{src}-00"), "picked up: {note}");
+
+        // Nothing scrolls with the cursor in the middle of the list, however long it is held.
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(mid.0, mid.1) });
+        assert_eq!(advance(k, 5), 0.0, "middle of the list: no scroll: {note}");
+
+        // Bottom edge: scrolls down continuously (10px per 16ms tick), and only this column.
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, bottom_y) });
+        assert!(!app.get_drag_hover_col().is_empty(), "hovering a column: {note}");
+        let first = advance(k, 5);
+        let second = advance(k, 5);
+        if k == 6 {
+            assert_eq!((first, second), (0.0, 0.0), "a list that fits does not move: {note}");
+        } else {
+            assert!((first + 50.0).abs() < 12.0 && (second + 50.0).abs() < 12.0, "scrolls steadily down: {first} {second}: {note}");
+        }
+        for other in (0..7).filter(|o| *o != k) {
+            assert_eq!(card_ys(other), start[other], "column {other} does not scroll: {note}");
+        }
+
+        // The drop lands where the cursor is (the slot the indicator shows), and scrolling stops with the drop.
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, bottom_y) });
+        win.dispatch_event(WindowEvent::PointerReleased { position: at(x, bottom_y), button: PointerEventButton::Left });
+        let drops: Vec<(String, String, String)> = reorders.borrow()[before..].to_vec();
+        assert_eq!(drops.len(), 1, "one drop: {note}");
+        assert_eq!(drops[0].0, format!("C{src}-00"), "dropped card: {note}");
+        let slot = if drops[0].1.is_empty() { 0 } else { drops[0].1.rsplit('-').next().unwrap().parse::<i32>().unwrap() + 1 };
+        let expected = if k == 6 { 1 } else { ((bottom_y - cards_top(k) - (first + second)) / 94.0).floor() as i32 };
+        assert!((slot - expected).abs() <= 1, "dropped in slot {slot}, expected about {expected}: {note}");
+        let stopped = card_ys(k);
+        assert_eq!(advance(k, 5), 0.0, "nothing scrolls after the drop: {note}");
+        assert_eq!(card_ys(k), stopped);
+        if k == 6 {
+            continue;
+        }
+
+        // Top edge: scrolls back up, and stops at the start of the list.
+        press();
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, top_y) });
+        let up = advance(k, 5);
+        assert!((up - 50.0).abs() < 12.0, "scrolls steadily up: {up}: {note}");
+        tick(100);
+        // (The drop indicator at the top of the list pushes the cards down by up to 9px.)
+        assert!((card_ys(k)[0] - start[k][0]).abs() < 12.0, "stops at the start of the list: {:?}: {note}", card_ys(k));
+        // Down to the end: stops at the end of the list.
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, bottom_y) });
+        tick(200);
+        let end = card_ys(k);
+        assert_eq!(advance(k, 5), 0.0, "stops at the end of the list: {note}");
+        assert_eq!(card_ys(k), end);
+        assert!(end.last().unwrap() + 88.0 <= cols[k].1 + cols[k].3, "last card is fully visible at the end: {note}");
+        // Leaving the zone stops it too.
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, top_y + 200.0) });
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(mid.0, mid.1) });
+        assert_eq!(advance(k, 5), 0.0, "no scroll outside the zones: {note}");
+        win.dispatch_event(WindowEvent::PointerReleased { position: at(mid.0, mid.1), button: PointerEventButton::Left });
+        // Scroll back to the start for the next round.
+        press();
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, top_y) });
+        tick(200);
+        win.dispatch_event(WindowEvent::PointerReleased { position: at(x, top_y), button: PointerEventButton::Left });
+        assert_eq!(card_ys(k)[0], start[k][0], "back at the start: {note}");
     }
 }

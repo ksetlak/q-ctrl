@@ -14,6 +14,7 @@ Q-CTRL reads your backlog directly from Markdown files on disk, lets you drag ca
 - Displays them on a 7-column Kanban board: **OPEN → READY → ON-HOLD → IN PROGRESS → AWAITING OPERATOR → CANCELED → DONE**
 - Drag cards between columns to change status
 - Drag cards within a column to reorder them
+- While dragging, hold the cursor near the top or bottom of a column to scroll its list (mouse-wheel scrolling during a drag is not supported)
 - Click any card to view and edit its fields (title, priority, type, milestone, body)
 - Create new tickets directly from the board
 - A **Milestones** view groups tickets by milestone, moves them between milestones by dragging, and closes a milestone when nothing in it is left to do. The board header shows the progress of the current milestone
