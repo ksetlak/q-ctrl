@@ -86,26 +86,59 @@ fn dragging_in_the_milestones_view() {
     let sink = moves.clone();
     app.on_move_to_milestone(move |id, to| sink.borrow_mut().push((id.to_string(), to.to_string())));
 
+    // The app tells the window which ticket is being dragged (its milestone
+    // decides which column counts as "own"); do the same here.
+    let weak = app.as_weak();
+    app.on_drag_started_rust(move |id| weak.unwrap().set_drag_ghost_ticket(ticket(&id)));
+
+    // Where the columns and cards really are, so the test doesn't depend on a
+    // font or a style. Everything below is aimed relative to them.
+    let rect = |e: &i_slint_backend_testing::ElementHandle| {
+        let (p, z) = (e.absolute_position(), e.size());
+        (p.x, p.y, z.width, z.height)
+    };
+    let mut cols: Vec<(f32, f32, f32, f32)> =
+        i_slint_backend_testing::ElementHandle::find_by_element_type_name(&app, "MilestoneColumn")
+            .map(|e| rect(&e))
+            .collect();
+    cols.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut cards: Vec<(f32, f32, f32, f32)> =
+        i_slint_backend_testing::ElementHandle::find_by_element_type_name(&app, "MilestoneCard")
+            .map(|e| rect(&e))
+            .collect();
+    cards.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let note = format!("window {:?}, columns {:?}, cards {:?}", win.size(), cols, cards);
+    assert_eq!(cols.len(), 3, "three columns: {note}");
+    assert_eq!(cards.len(), 6, "six cards: {note}");
+    let centre_x = |c: (f32, f32, f32, f32)| c.0 + c.2 / 2.0;
+    let fourth = cards[3]; // A-4, the fourth card of the first column
+    let (press_x, press_y) = (fourth.0 + fourth.2 / 2.0, fourth.1 + fourth.3 / 2.0);
+    let win_h = win.size().height as f32;
+
     // (label, release x, release y, expected column under the cursor, expected move)
     let drops: [(&str, f32, f32, i32, bool); 9] = [
-        ("own column", 120.0, 375.0, 0, false),
-        ("another open milestone", 430.0, 375.0, 1, true),
-        ("top of another open milestone", 430.0, 120.0, 1, true),
-        ("closed milestone", 740.0, 375.0, 2, false),
-        ("gap between columns", 325.0, 375.0, -1, false),
-        ("past the last column", 1100.0, 375.0, -1, false),
-        ("left of the first column", 10.0, 375.0, -1, false),
-        ("header area", 430.0, 30.0, -1, false),
-        ("below the milestones area", 430.0, 799.0, -1, false),
+        ("own column", centre_x(cols[0]), press_y, 0, false),
+        ("another open milestone", centre_x(cols[1]), press_y, 1, true),
+        ("top of another open milestone", centre_x(cols[1]), cols[1].1 + 20.0, 1, true),
+        ("closed milestone", centre_x(cols[2]), press_y, 2, false),
+        ("gap between columns", (cols[0].0 + cols[0].2 + cols[1].0) / 2.0, press_y, -1, false),
+        ("past the last column", cols[2].0 + cols[2].2 + 100.0, press_y, -1, false),
+        ("left of the first column", cols[0].0 - 8.0, press_y, -1, false),
+        ("header area", centre_x(cols[1]), 30.0, -1, false),
+        ("below the milestones area", centre_x(cols[1]), win_h - 1.0, -1, false),
     ];
     for (label, x, y, column_index, moved) in drops {
         let before = moves.borrow().len();
-        win.dispatch_event(WindowEvent::PointerMoved { position: at(120.0, 375.0) });
-        win.dispatch_event(WindowEvent::PointerPressed { position: at(120.0, 375.0), button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
+        win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+        assert_eq!(app.get_drag_id(), "A-4", "{label}: picked up A-4 at ({press_x}, {press_y}): {note}");
         win.dispatch_event(WindowEvent::PointerMoved { position: at(x, y) });
-        assert_eq!(app.get_ms_hover_index(), column_index, "{label}: column under the cursor");
+        assert_eq!(app.get_ms_hover_index(), column_index, "{label}: column under ({x}, {y}): {note}");
         win.dispatch_event(WindowEvent::PointerReleased { position: at(x, y), button: PointerEventButton::Left });
-        assert_eq!(moves.borrow().len() > before, moved, "{label}: move requested");
+        assert_eq!(moves.borrow().len() > before, moved, "{label}: move requested: {note}");
     }
-    assert_eq!(moves.borrow().as_slice(), &[("A-4".to_string(), "M2".to_string()), ("A-4".to_string(), "M2".to_string())]);
+    assert_eq!(
+        moves.borrow().as_slice(),
+        &[("A-4".to_string(), "M2".to_string()), ("A-4".to_string(), "M2".to_string())]
+    );
 }

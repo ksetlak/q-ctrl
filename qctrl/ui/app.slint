@@ -1168,7 +1168,7 @@ export component AppWindow inherits Window {
                     card-released(ax, ay) => {
                         if drag-id != "" {
                             if abs(ax - drag-start-x) < 4px && abs(ay - drag-start-y) < 4px { card-clicked(drag-id); }
-                            else if ms-col-index(ax, ay) >= 0 && milestones[ms-col-index(ax, ay)].droppable {
+                            else if ms-col-index(ax, ay) >= 0 && milestones[ms-col-index(ax, ay)].droppable && milestones[ms-col-index(ax, ay)].name != drag-ghost-ticket.milestone {
                                 move-to-milestone(drag-id, milestones[ms-col-index(ax, ay)].name);
                             }
                             drag-id = ""; ms-hover-index = -1;
