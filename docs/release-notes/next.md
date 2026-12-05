@@ -9,6 +9,7 @@ Write for people who download the binary: one plain sentence per item, no intern
 ## Highlights
 
 - Started outside a project folder, Q-CTRL now opens a native folder dialog on macOS and Linux. Choosing a folder that isn't a project shows a message and lets you pick again or quit. <!-- SB-024 -->
+- While dragging a card, hold near the top or bottom of a column to scroll its list so you can drop farther than the visible area. <!-- SB-033 -->
 
 ## Known limits
 
