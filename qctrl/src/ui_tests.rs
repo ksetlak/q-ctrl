@@ -1,6 +1,7 @@
-//! Drag tests for the milestones view (SB-012) and the Enter key in the New
-//! Backlog Item dialog (SB-034), run against Slint's testing
-//! backend with a fake window and fake pointer events.
+//! Drag tests for the milestones view (SB-012), the Enter key in the New
+//! Backlog Item dialog (SB-034), and the drag-threshold click-vs-drag behaviour
+//! (SB-016), run against Slint's testing backend with a fake window and fake
+//! pointer events.
 //!
 //! They live in one test function because the testing backend can only be
 //! initialised once per process.
@@ -67,12 +68,15 @@ fn dragging_in_the_milestones_view() {
     while y < 780.0 {
         win.dispatch_event(WindowEvent::PointerMoved { position: at(120.0, y) });
         win.dispatch_event(WindowEvent::PointerPressed { position: at(120.0, y), button: PointerEventButton::Left });
+        assert_eq!(app.get_drag_id(), "", "pressing alone picks nothing up");
+        // A card is picked up once the cursor has moved the threshold away.
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(120.0, y + 6.0) });
         let id = app.get_drag_id().to_string();
         if !id.is_empty() && seen.insert(id.clone()) {
-            assert_eq!(app.get_drag_y(), y, "card {id}: ghost y");
+            assert_eq!(app.get_drag_y(), y + 6.0, "card {id}: ghost y");
             assert_eq!(app.get_drag_x(), 120.0, "card {id}: ghost x");
         }
-        win.dispatch_event(WindowEvent::PointerReleased { position: at(120.0, y), button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerReleased { position: at(120.0, y + 6.0), button: PointerEventButton::Left });
         y += 5.0;
     }
     assert_eq!(seen.len(), 9, "every card could be picked up: {:?}", seen);
@@ -133,6 +137,8 @@ fn dragging_in_the_milestones_view() {
         let before = moves.borrow().len();
         win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
         win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+        assert_eq!(app.get_drag_id(), "", "{label}: pressing alone picks nothing up: {note}");
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x + 10.0, press_y) });
         assert_eq!(app.get_drag_id(), "A-4", "{label}: picked up A-4 at ({press_x}, {press_y}): {note}");
         win.dispatch_event(WindowEvent::PointerMoved { position: at(x, y) });
         assert_eq!(app.get_ms_hover_index(), column_index, "{label}: column under ({x}, {y}): {note}");
@@ -148,6 +154,8 @@ fn dragging_in_the_milestones_view() {
     board_drops(&app);
     board_autoscroll(&app);
     new_item_enter(&app);
+    board_click_vs_drag(&app);
+    milestones_click_vs_drag(&app);
 }
 
 fn board_ticket(id: &str, status: &str, milestone: Option<&str>) -> crate::ticket::Ticket {
@@ -269,6 +277,8 @@ fn board_drops(app: &AppWindow) {
         let before = moves.borrow().len();
         win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
         win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+        assert_eq!(app.get_drag_id(), "", "{label}: pressing alone picks nothing up: {note}");
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x + 10.0, press_y) });
         assert_eq!(app.get_drag_id(), "A-1", "{label}: picked up A-1: {note}");
         win.dispatch_event(WindowEvent::PointerMoved { position: at(x, y) });
         assert_eq!(app.get_drag_hover_col(), column, "{label}: column under ({x}, {y}): {note}");
@@ -399,6 +409,8 @@ fn board_autoscroll(app: &AppWindow) {
         let press = || {
             win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
             win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+            assert_eq!(app.get_drag_id(), "", "pressing alone picks nothing up");
+            win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x + 10.0, press_y) });
         };
 
         press();
@@ -504,6 +516,8 @@ fn board_autoscroll(app: &AppWindow) {
     let (x, bottom_y) = (centre_x(g_k), col_bottom_y(g_k));
     win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
     win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+    assert_eq!(app.get_drag_id(), "", "pressing alone picks nothing up");
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x + 10.0, press_y) });
     assert_eq!(app.get_drag_id().to_string(), format!("C{src}-00"), "picked up under horizontal scroll");
     win.dispatch_event(WindowEvent::PointerMoved { position: at(x, bottom_y) });
     let scrolled = advance(g_k, 5);
@@ -525,6 +539,7 @@ fn board_autoscroll(app: &AppWindow) {
         let (press_x, press_y) = (centre_x(k), ys[0] + 30.0);
         win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
         win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x + 10.0, press_y) });
         win.dispatch_event(WindowEvent::PointerMoved { position: at(x, top_y) });
         tick(200);
         win.dispatch_event(WindowEvent::PointerReleased { position: at(x, top_y), button: PointerEventButton::Left });
@@ -535,6 +550,8 @@ fn board_autoscroll(app: &AppWindow) {
     let (x, bottom_y) = (centre_x(k), col_bottom_y(k));
     win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
     win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+    assert_eq!(app.get_drag_id(), "", "pressing alone picks nothing up");
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x + 10.0, press_y) });
     assert_eq!(app.get_drag_id().to_string(), "C0-00", "source-column pick-up");
     win.dispatch_event(WindowEvent::PointerMoved { position: at(x, bottom_y) });
     // Enough ticks that the grabbed card scrolls out of the visible list.
@@ -603,4 +620,175 @@ fn new_item_enter(app: &AppWindow) {
     assert_eq!(confirmed.borrow().len(), 2, "Create click confirms: {:?}", confirmed.borrow());
 
     app.set_dialog_visible(false);
+}
+
+/// What one press-move-release gesture on a card did.
+struct Gesture {
+    clicks: Vec<String>,
+    drops: Vec<String>,
+    /// Drag state read after each move, and after the press.
+    dragging: Vec<bool>,
+    /// The first move that showed any drag visuals (hover column or ghost state).
+    highlighted: Vec<bool>,
+}
+
+/// Presses at `press`, moves through `path`, releases at the last point
+/// (or at `press` when `path` is empty). Records what the window did.
+fn gesture(
+    app: &AppWindow,
+    clicks: &Rc<RefCell<Vec<String>>>,
+    drops: &Rc<RefCell<Vec<(String, String)>>>,
+    press: (f32, f32),
+    path: &[(f32, f32)],
+) -> Gesture {
+    let win = app.window();
+    let (c0, d0) = (clicks.borrow().len(), drops.borrow().len());
+    let mut dragging = Vec::new();
+    let mut highlighted = Vec::new();
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(press.0, press.1) });
+    win.dispatch_event(WindowEvent::PointerPressed { position: at(press.0, press.1), button: PointerEventButton::Left });
+    dragging.push(app.get_drag_id() != "");
+    highlighted.push(app.get_drag_hover_col() != "" || app.get_ms_hover_index() >= 0);
+    let mut last = press;
+    for p in path {
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(p.0, p.1) });
+        dragging.push(app.get_drag_id() != "");
+        highlighted.push(app.get_drag_hover_col() != "" || app.get_ms_hover_index() >= 0);
+        last = *p;
+    }
+    win.dispatch_event(WindowEvent::PointerReleased { position: at(last.0, last.1), button: PointerEventButton::Left });
+    assert_eq!(app.get_drag_id(), "", "nothing is dragged after the release");
+    assert_eq!(app.get_press_id(), "", "nothing is pressed after the release");
+    Gesture {
+        clicks: clicks.borrow()[c0..].to_vec(),
+        drops: drops.borrow()[d0..].iter().map(|d| d.0.clone()).collect(),
+        dragging,
+        highlighted,
+    }
+}
+
+/// The checks every card has to pass, whichever column it is in.
+fn check_card(
+    app: &AppWindow,
+    clicks: &Rc<RefCell<Vec<String>>>,
+    drops: &Rc<RefCell<Vec<(String, String)>>>,
+    id: &str,
+    card: (f32, f32, f32, f32),
+    label: &str,
+) {
+    let (x, y) = (card.0 + card.2 / 2.0, card.1 + card.3 / 2.0);
+    let one = vec![id.to_string()];
+
+    // Press and release without moving: a click, nothing else.
+    let g = gesture(app, clicks, drops, (x, y), &[]);
+    assert_eq!(g.clicks, one, "{label}: press and release is a click");
+    assert!(g.drops.is_empty(), "{label}: a click writes nothing");
+    assert_eq!(g.dragging, vec![false], "{label}: pressing alone changes nothing");
+    assert_eq!(g.highlighted, vec![false], "{label}: no column highlight on press");
+
+    // Small hand movements (3 px on each axis is 4.24 px in a straight line) stay a click.
+    let g = gesture(app, clicks, drops, (x, y), &[(x + 2.0, y), (x + 3.0, y + 3.0), (x - 3.0, y - 3.0)]);
+    assert_eq!(g.clicks, one, "{label}: a small movement is a click");
+    assert!(g.drops.is_empty(), "{label}: a small movement writes nothing");
+    assert!(g.dragging.iter().all(|d| !d), "{label}: a small movement never drags: {:?}", g.dragging);
+    assert!(g.highlighted.iter().all(|h| !h), "{label}: a small movement highlights nothing");
+
+    // 4 px on each axis is 5.66 px in a straight line: that starts a drag, so the
+    // distance is measured in a straight line and not per axis.
+    let g = gesture(app, clicks, drops, (x, y), &[(x + 4.0, y + 4.0)]);
+    assert_eq!(g.dragging, vec![false, true], "{label}: a diagonal of 4 px starts a drag");
+    assert!(g.clicks.is_empty(), "{label}: a drag is not a click");
+
+    // Exactly the threshold (5 px) starts a drag, just under (4.9 px) does not.
+    let g = gesture(app, clicks, drops, (x, y), &[(x + 4.9, y)]);
+    assert_eq!((g.dragging.clone(), g.clicks.clone()), (vec![false, false], one.clone()), "{label}: 4.9 px is a click");
+    let g = gesture(app, clicks, drops, (x, y), &[(x + 5.0, y)]);
+    assert_eq!(g.dragging, vec![false, true], "{label}: 5 px starts a drag");
+    assert!(g.clicks.is_empty(), "{label}: 5 px is not a click");
+
+    // Dragged away and back to where the button went down: a drop, never a click.
+    let g = gesture(app, clicks, drops, (x, y), &[(x + 30.0, y), (x, y)]);
+    assert_eq!(g.dragging, vec![false, true, true], "{label}: the drag goes on after returning");
+    assert!(g.clicks.is_empty(), "{label}: returning to the origin does not open the edit dialog");
+}
+
+/// Click and drag on the board, in all seven columns, scrolled and not.
+fn board_click_vs_drag(app: &AppWindow) {
+    let win = app.window();
+    app.set_view(0);
+    app.set_board_all(true);
+    let statuses = ["OPEN", "READY", "ON-HOLD", "IN_PROGRESS", "AWAITING_OPERATOR", "CANCELED", "DONE"];
+    let ids: Vec<String> = (1..=7).map(|i| format!("C-{i}")).collect();
+    let tickets: Vec<_> = ids.iter().zip(statuses).map(|(id, st)| board_ticket(id, st, Some("M1"))).collect();
+    populate_board(app, &tickets, std::path::Path::new("/nonexistent/milestones.yaml"));
+
+    let clicks: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = clicks.clone();
+    app.on_card_clicked(move |id| sink.borrow_mut().push(id.to_string()));
+    let drops: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = drops.clone();
+    app.on_reorder_ticket(move |id, _after, status| sink.borrow_mut().push((id.to_string(), status.to_string())));
+    let weak = app.as_weak();
+    let all = tickets.clone();
+    app.on_drag_started_rust(move |id| {
+        if let Some(t) = all.iter().find(|t| t.frontmatter.id == id.as_str()) {
+            weak.unwrap().set_drag_ghost_ticket(to_ticket_data(t));
+        }
+    });
+
+    let cards_now = |app: &AppWindow| {
+        let mut cards: Vec<(f32, f32, f32, f32)> =
+            i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "TicketCard")
+                .map(|e| {
+                    let (p, z) = (e.absolute_position(), e.size());
+                    (p.x, p.y, z.width, z.height)
+                })
+                .collect();
+        cards.sort_by(|a, b| a.0.total_cmp(&b.0));
+        cards
+    };
+
+    // A window wide enough for all seven columns.
+    win.set_size(slint::LogicalSize::new(2600.0, 800.0));
+    let cards = cards_now(app);
+    assert_eq!(cards.len(), 7, "seven cards: {cards:?}");
+    for (i, card) in cards.iter().enumerate() {
+        assert!(card.0 + card.2 < 2600.0, "card {i} is inside the window: {cards:?}");
+        check_card(app, &clicks, &drops, &ids[i], *card, &format!("column {}", statuses[i]));
+    }
+
+    // A narrow window with the board scrolled to the right.
+    win.set_size(slint::LogicalSize::new(900.0, 800.0));
+    win.dispatch_event(WindowEvent::PointerScrolled { position: at(450.0, 300.0), delta_x: -3000.0, delta_y: 0.0 });
+    // Cards outside the window are not listed: what is left are the last four
+    // columns, IN PROGRESS to DONE, and the first of them is half scrolled out.
+    let cards = cards_now(app);
+    assert_eq!(cards.len(), 4, "four cards are in the window: {cards:?}");
+    assert!(cards[0].0 < 0.0 && cards[3].0 + cards[3].2 <= 900.0, "the board is scrolled to the right: {cards:?}");
+    for (k, card) in cards.iter().enumerate() {
+        check_card(app, &clicks, &drops, &ids[3 + k], *card, &format!("scrolled, column {}", statuses[3 + k]));
+    }
+}
+
+/// Click and drag in the milestones view.
+fn milestones_click_vs_drag(app: &AppWindow) {
+    app.window().set_size(slint::LogicalSize::new(1400.0, 800.0));
+    app.set_view(1);
+    app.set_milestones(model(vec![column("M1", false, &["A-1", "A-2"]), column("M2", false, &["B-1"])]));
+    let clicks: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = clicks.clone();
+    app.on_card_clicked(move |id| sink.borrow_mut().push(id.to_string()));
+    let drops: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let weak = app.as_weak();
+    app.on_drag_started_rust(move |id| weak.unwrap().set_drag_ghost_ticket(ticket(&id)));
+    let mut cards: Vec<(f32, f32, f32, f32)> =
+        i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "MilestoneCard")
+            .map(|e| {
+                let (p, z) = (e.absolute_position(), e.size());
+                (p.x, p.y, z.width, z.height)
+            })
+            .collect();
+    cards.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    assert_eq!(cards.len(), 3, "three cards: {cards:?}");
+    check_card(app, &clicks, &drops, "A-1", cards[0], "milestones view");
 }
