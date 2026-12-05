@@ -841,6 +841,9 @@ export component AppWindow inherits Window {
     in property <string> current-milestone: "";
     in property <int> current-done: 0;
     in property <int> current-total: 0;
+    // The board switch: false = "Current milestone", true = "All tasks".
+    in-out property <bool> board-all: false;
+    callback board-focus-changed();
     private property <length> ms-scroll-x: 0px;
     in-out property <int> ms-hover-index: -1; // in-out so the drag tests can read it
     private property <bool> confirm-close-visible: false;
@@ -859,6 +862,7 @@ export component AppWindow inherits Window {
     }
     pure function ms-col-index(x: length, y: length) -> int {
         y < ms-scroll.absolute-position.y || y > ms-scroll.absolute-position.y + ms-scroll.height ? -1 :
+        x < ms-scroll.absolute-position.x || x > ms-scroll.absolute-position.x + ms-scroll.width ? -1 :
         ms-rel-x(x) < 0px ? -1 :
         mod(ms-rel-x(x) / 1px, 310) >= 300 ? -1 :
         floor(ms-rel-x(x) / 310px) >= milestones.length ? -1 :
@@ -881,7 +885,7 @@ export component AppWindow inherits Window {
     in-out property <length> drag-y: 0px;
     private property <length> drag-start-x: 0px;
     private property <length> drag-start-y: 0px;
-    private property <string> drag-hover-col: "";
+    in-out property <string> drag-hover-col: ""; // in-out so the drag tests can read it
     // after-id from the currently hovered column — updated on every card-moved.
     private property <string> drag-after-id: "";
 
@@ -919,16 +923,25 @@ export component AppWindow inherits Window {
         col
     }
 
-    pure function col-for-x(x: length) -> string {
-        // Adjust for board horizontal scroll so column detection stays correct
-        // when the user has scrolled the board right.
-        (x - board-scroll-x) < 250px  ? "OPEN" :
-        (x - board-scroll-x) < 480px  ? "READY" :
-        (x - board-scroll-x) < 710px  ? "ON-HOLD" :
-        (x - board-scroll-x) < 940px  ? "IN PROGRESS" :
-        (x - board-scroll-x) < 1170px ? "AWAITING OPERATOR" :
-        (x - board-scroll-x) < 1400px ? "CANCELED" :
-        "DONE"
+    pure function in-column(left: length, width: length, x: length) -> bool {
+        x >= left && x < left + width
+    }
+
+    // Which board column is under the window position (x, y), or "" when it is
+    // over none: in a gap between columns, left of the first, right of the last,
+    // outside the visible board area or outside the window. The columns' real
+    // positions are used, so scrolling and resizing are accounted for.
+    pure function col-at(x: length, y: length) -> string {
+        y < board-scroll.absolute-position.y || y > board-scroll.absolute-position.y + board-scroll.height ? "" :
+        x < board-scroll.absolute-position.x || x > board-scroll.absolute-position.x + board-scroll.width ? "" :
+        in-column(col-open.absolute-position.x,       col-open.width,       x) ? "OPEN" :
+        in-column(col-ready.absolute-position.x,      col-ready.width,      x) ? "READY" :
+        in-column(col-onhold.absolute-position.x,     col-onhold.width,     x) ? "ON-HOLD" :
+        in-column(col-inprogress.absolute-position.x, col-inprogress.width, x) ? "IN PROGRESS" :
+        in-column(col-awaiting.absolute-position.x,   col-awaiting.width,   x) ? "AWAITING OPERATOR" :
+        in-column(col-canceled.absolute-position.x,   col-canceled.width,   x) ? "CANCELED" :
+        in-column(col-done.absolute-position.x,       col-done.width,       x) ? "DONE" :
+        ""
     }
 
     // Returns after-id() from whichever column is currently hovered.
@@ -941,7 +954,8 @@ export component AppWindow inherits Window {
         drag-hover-col == "IN PROGRESS"       ? col-inprogress.after-id() :
         drag-hover-col == "AWAITING OPERATOR" ? col-awaiting.after-id() :
         drag-hover-col == "CANCELED"          ? col-canceled.after-id() :
-        col-done.after-id()
+        drag-hover-col == "DONE"              ? col-done.after-id() :
+        ""
     }
 
     pure function col-drag-y(y: length) -> length {
@@ -985,6 +999,32 @@ export component AppWindow inherits Window {
                     dialog-visible = true;
                     new-item-requested();
                 }
+            }
+
+            // Board switch: only the current milestone's tickets, or all of them.
+            // Without a current milestone the board shows everything and the
+            // "Current milestone" side is disabled.
+            if view == 0 : HorizontalLayout {
+                spacing: 0px;
+                AppButton {
+                    label: "Current milestone";
+                    width: 140px;
+                    primary: !board-all && current-milestone != "";
+                    enabled: current-milestone != "";
+                    clicked => { board-all = false; board-focus-changed(); }
+                }
+                AppButton {
+                    label: "All tasks";
+                    width: 90px;
+                    primary: board-all || current-milestone == "";
+                    clicked => { board-all = true; board-focus-changed(); }
+                }
+            }
+            if view == 0 && current-milestone == "" : Text {
+                text: "No current milestone";
+                font-size: 12px;
+                color: Palette.foreground.transparentize(0.3);
+                vertical-alignment: center;
             }
 
             // Progress of the current milestone: the first one that isn't closed.
@@ -1049,12 +1089,12 @@ export component AppWindow inherits Window {
                 col-open := KanbanColumn {
                     column-title: "OPEN";              tickets: tickets-open;
                     dragged-id: drag-id;   drag-y: drag-y - board-scroll-y;   is-hover: drag-hover-col == "OPEN";
-                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-for-x(ax); drag-started-rust(id); }
-                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-for-x(ax); drag-after-id = col-open.after-id(); }
+                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-at(ax, ay); drag-started-rust(id); }
+                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-at(ax, ay); drag-after-id = col-open.after-id(); }
                     card-released(ax, ay, after) => {
                         if drag-id != "" {
                             if abs(ax - drag-start-x) < 4px && abs(ay - drag-start-y) < 4px { card-clicked(drag-id); }
-                            else { reorder-ticket(drag-id, hovered-after-id(), col-status(col-for-x(ax))); }
+                            else if col-at(ax, ay) != "" { reorder-ticket(drag-id, hovered-after-id(), col-status(col-at(ax, ay))); }
                             drag-id = ""; drag-hover-col = ""; drag-after-id = "";
                         }
                     }
@@ -1062,12 +1102,12 @@ export component AppWindow inherits Window {
                 col-ready := KanbanColumn {
                     column-title: "READY";             tickets: tickets-ready;
                     dragged-id: drag-id;   drag-y: drag-y - board-scroll-y;   is-hover: drag-hover-col == "READY";
-                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-for-x(ax); drag-started-rust(id); }
-                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-for-x(ax); drag-after-id = col-ready.after-id(); }
+                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-at(ax, ay); drag-started-rust(id); }
+                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-at(ax, ay); drag-after-id = col-ready.after-id(); }
                     card-released(ax, ay, after) => {
                         if drag-id != "" {
                             if abs(ax - drag-start-x) < 4px && abs(ay - drag-start-y) < 4px { card-clicked(drag-id); }
-                            else { reorder-ticket(drag-id, hovered-after-id(), col-status(col-for-x(ax))); }
+                            else if col-at(ax, ay) != "" { reorder-ticket(drag-id, hovered-after-id(), col-status(col-at(ax, ay))); }
                             drag-id = ""; drag-hover-col = ""; drag-after-id = "";
                         }
                     }
@@ -1075,12 +1115,12 @@ export component AppWindow inherits Window {
                 col-onhold := KanbanColumn {
                     column-title: "ON-HOLD";           tickets: tickets-on-hold;
                     dragged-id: drag-id;   drag-y: drag-y - board-scroll-y;   is-hover: drag-hover-col == "ON-HOLD";
-                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-for-x(ax); drag-started-rust(id); }
-                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-for-x(ax); drag-after-id = col-onhold.after-id(); }
+                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-at(ax, ay); drag-started-rust(id); }
+                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-at(ax, ay); drag-after-id = col-onhold.after-id(); }
                     card-released(ax, ay, after) => {
                         if drag-id != "" {
                             if abs(ax - drag-start-x) < 4px && abs(ay - drag-start-y) < 4px { card-clicked(drag-id); }
-                            else { reorder-ticket(drag-id, hovered-after-id(), col-status(col-for-x(ax))); }
+                            else if col-at(ax, ay) != "" { reorder-ticket(drag-id, hovered-after-id(), col-status(col-at(ax, ay))); }
                             drag-id = ""; drag-hover-col = ""; drag-after-id = "";
                         }
                     }
@@ -1088,12 +1128,12 @@ export component AppWindow inherits Window {
                 col-inprogress := KanbanColumn {
                     column-title: "IN PROGRESS";       tickets: tickets-in-progress;
                     dragged-id: drag-id;   drag-y: drag-y - board-scroll-y;   is-hover: drag-hover-col == "IN PROGRESS";
-                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-for-x(ax); drag-started-rust(id); }
-                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-for-x(ax); drag-after-id = col-inprogress.after-id(); }
+                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-at(ax, ay); drag-started-rust(id); }
+                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-at(ax, ay); drag-after-id = col-inprogress.after-id(); }
                     card-released(ax, ay, after) => {
                         if drag-id != "" {
                             if abs(ax - drag-start-x) < 4px && abs(ay - drag-start-y) < 4px { card-clicked(drag-id); }
-                            else { reorder-ticket(drag-id, hovered-after-id(), col-status(col-for-x(ax))); }
+                            else if col-at(ax, ay) != "" { reorder-ticket(drag-id, hovered-after-id(), col-status(col-at(ax, ay))); }
                             drag-id = ""; drag-hover-col = ""; drag-after-id = "";
                         }
                     }
@@ -1101,12 +1141,12 @@ export component AppWindow inherits Window {
                 col-awaiting := KanbanColumn {
                     column-title: "AWAITING OPERATOR"; tickets: tickets-awaiting;
                     dragged-id: drag-id;   drag-y: drag-y - board-scroll-y;   is-hover: drag-hover-col == "AWAITING OPERATOR";
-                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-for-x(ax); drag-started-rust(id); }
-                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-for-x(ax); drag-after-id = col-awaiting.after-id(); }
+                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-at(ax, ay); drag-started-rust(id); }
+                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-at(ax, ay); drag-after-id = col-awaiting.after-id(); }
                     card-released(ax, ay, after) => {
                         if drag-id != "" {
                             if abs(ax - drag-start-x) < 4px && abs(ay - drag-start-y) < 4px { card-clicked(drag-id); }
-                            else { reorder-ticket(drag-id, hovered-after-id(), col-status(col-for-x(ax))); }
+                            else if col-at(ax, ay) != "" { reorder-ticket(drag-id, hovered-after-id(), col-status(col-at(ax, ay))); }
                             drag-id = ""; drag-hover-col = ""; drag-after-id = "";
                         }
                     }
@@ -1114,12 +1154,12 @@ export component AppWindow inherits Window {
                 col-canceled := KanbanColumn {
                     column-title: "CANCELED";          tickets: tickets-canceled;
                     dragged-id: drag-id;   drag-y: drag-y - board-scroll-y;   is-hover: drag-hover-col == "CANCELED";
-                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-for-x(ax); drag-started-rust(id); }
-                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-for-x(ax); drag-after-id = col-canceled.after-id(); }
+                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-at(ax, ay); drag-started-rust(id); }
+                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-at(ax, ay); drag-after-id = col-canceled.after-id(); }
                     card-released(ax, ay, after) => {
                         if drag-id != "" {
                             if abs(ax - drag-start-x) < 4px && abs(ay - drag-start-y) < 4px { card-clicked(drag-id); }
-                            else { reorder-ticket(drag-id, hovered-after-id(), col-status(col-for-x(ax))); }
+                            else if col-at(ax, ay) != "" { reorder-ticket(drag-id, hovered-after-id(), col-status(col-at(ax, ay))); }
                             drag-id = ""; drag-hover-col = ""; drag-after-id = "";
                         }
                     }
@@ -1127,12 +1167,12 @@ export component AppWindow inherits Window {
                 col-done := KanbanColumn {
                     column-title: "DONE";              tickets: tickets-done;
                     dragged-id: drag-id;   drag-y: drag-y - board-scroll-y;   is-hover: drag-hover-col == "DONE";
-                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-for-x(ax); drag-started-rust(id); }
-                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-for-x(ax); drag-after-id = col-done.after-id(); }
+                    card-pressed(id, ax, ay) => { drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay; drag-hover-col = col-at(ax, ay); drag-started-rust(id); }
+                    card-moved(ax, ay)       => { drag-x = ax; drag-y = ay; drag-hover-col = col-at(ax, ay); drag-after-id = col-done.after-id(); }
                     card-released(ax, ay, after) => {
                         if drag-id != "" {
                             if abs(ax - drag-start-x) < 4px && abs(ay - drag-start-y) < 4px { card-clicked(drag-id); }
-                            else { reorder-ticket(drag-id, hovered-after-id(), col-status(col-for-x(ax))); }
+                            else if col-at(ax, ay) != "" { reorder-ticket(drag-id, hovered-after-id(), col-status(col-at(ax, ay))); }
                             drag-id = ""; drag-hover-col = ""; drag-after-id = "";
                         }
                     }

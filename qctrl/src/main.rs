@@ -87,7 +87,13 @@ fn populate_milestones(app: &AppWindow, tickets: &[Ticket], milestones_path: &st
 
 fn populate_board(app: &AppWindow, tickets: &[Ticket], milestones_path: &std::path::Path) {
     populate_milestones(app, tickets, milestones_path);
-    info!("Populating board with {} total tickets", tickets.len());
+    // "Current milestone" shows only its tickets; "All tasks", or no current
+    // milestone, shows everything.
+    let current = app.get_current_milestone().to_string();
+    let focus = if app.get_board_all() || current.is_empty() { None } else { Some(current.as_str()) };
+    let shown = milestones::board_tickets(tickets, focus);
+    let tickets = shown.as_slice();
+    info!("Populating board with {} tickets", tickets.len());
     app.set_tickets_open(filter_model(tickets, "OPEN"));
     app.set_tickets_ready(filter_model(tickets, "READY"));
     app.set_tickets_on_hold(filter_model(tickets, "ON-HOLD"));
@@ -228,6 +234,15 @@ fn main() {
                             .replacen("priority: must", &format!("priority: {}", priority), 1);
                         let _ = std::fs::write(&path, patched);
                     }
+                    // On the "Current milestone" board a new ticket joins the
+                    // current milestone, so it doesn't vanish at once. On
+                    // "All tasks" it keeps the template's milestone.
+                    let current = app.get_current_milestone().to_string();
+                    if !app.get_board_all() && !current.is_empty() {
+                        if let Err(e) = ticket::write_milestone(&path, &current) {
+                            warn!("Could not set milestone {:?} on {}: {}", current, next_id, e);
+                        }
+                    }
                     let fresh = load_tickets(&items_dir_c);
                     *tickets_c.lock().unwrap() = fresh;
                     populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
@@ -355,6 +370,18 @@ fn main() {
                     populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
                 }
                 Err(e) => warn!("Move failed: {}", e),
+            }
+        });
+    }
+
+    // --- Board switch: "Current milestone" or "All tasks" ---
+    {
+        let app_weak = app.as_weak();
+        let tickets_c = tickets.clone();
+        let milestones_path_c = milestones_path.clone();
+        app.on_board_focus_changed(move || {
+            if let Some(app) = app_weak.upgrade() {
+                populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
             }
         });
     }

@@ -81,7 +81,40 @@ fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// True when the file exists but can't be read as a milestone list. A file
+/// that is empty or only white space counts as missing, not as broken.
+fn is_broken(path: &Path) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    match fs::read_to_string(path) {
+        Ok(text) => !text.trim().is_empty() && serde_yaml::from_str::<FileShape>(&text).is_err(),
+        Err(_) => true,
+    }
+}
+
+/// Where a broken file is kept: `milestones_backup.yaml`, or if that exists,
+/// `milestones_backup_1.yaml`, `milestones_backup_2.yaml` and so on.
+fn backup_path(path: &Path) -> std::path::PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let candidate = |n: u32| {
+        let name = if n == 0 { format!("{stem}_backup{ext}") } else { format!("{stem}_backup_{n}{ext}") };
+        path.with_file_name(name)
+    };
+    (0..).map(candidate).find(|p| !p.exists()).expect("a free backup name")
+}
+
+/// Save the milestone list. If the file on disk is broken, it is moved to a
+/// backup file first, and nothing is written when that fails, so what the
+/// broken file held is never lost.
 pub fn write_file(path: &Path, entries: &[MilestoneEntry]) -> Result<(), String> {
+    if is_broken(path) {
+        let backup = backup_path(path);
+        fs::rename(path, &backup)
+            .map_err(|e| format!("Cannot keep a backup of the broken {:?}: {}", path, e))?;
+        warn!("Broken milestone file kept as {:?}", backup);
+    }
     let mut out = String::from(
         "# Milestones in order, first to last. Managed by Q-CTRL.\nmilestones:\n",
     );
@@ -230,6 +263,15 @@ pub fn build(tickets: &[Ticket], file: &[MilestoneEntry]) -> Vec<MilestoneView> 
 /// The milestone the board reports on: the first one, in order, that isn't closed.
 pub fn current(views: &[MilestoneView]) -> Option<&MilestoneView> {
     views.iter().find(|v| !v.unassigned && !v.closed)
+}
+
+/// The tickets the board shows. With `Some(name)`, only the tickets of that
+/// milestone (tickets without a milestone are left out). With `None`, all of them.
+pub fn board_tickets(tickets: &[Ticket], focus: Option<&str>) -> Vec<Ticket> {
+    match focus {
+        Some(name) => tickets.iter().filter(|t| milestone_of(t) == name).cloned().collect(),
+        None => tickets.to_vec(),
+    }
 }
 
 /// The entries to save: every named milestone, in order, with its closed flag.
@@ -391,11 +433,70 @@ mod tests {
     }
 
     #[test]
-    fn an_unparseable_file_is_replaced_when_something_is_closed() {
+    fn an_unparseable_file_is_kept_as_a_backup_when_something_is_closed() {
         let path = temp_file("replace");
         fs::write(&path, "not: [valid").unwrap();
         write_file(&path, &[entry("M1", true)]).unwrap();
         assert_eq!(read_file(&path), vec![entry("M1", true)]);
+        let backup = path.with_file_name("milestones_backup.yaml");
+        assert_eq!(fs::read_to_string(backup).unwrap(), "not: [valid");
+    }
+
+    #[test]
+    fn further_broken_files_get_numbered_backups_and_none_is_overwritten() {
+        let path = temp_file("numbered");
+        fs::write(&path, "first: [broken").unwrap();
+        write_file(&path, &[entry("M1", false)]).unwrap();
+        fs::write(&path, "second: [broken").unwrap();
+        write_file(&path, &[entry("M1", false)]).unwrap();
+        fs::write(&path, "third: [broken").unwrap();
+        write_file(&path, &[entry("M1", false)]).unwrap();
+        let read = |name: &str| fs::read_to_string(path.with_file_name(name)).unwrap();
+        assert_eq!(read("milestones_backup.yaml"), "first: [broken");
+        assert_eq!(read("milestones_backup_1.yaml"), "second: [broken");
+        assert_eq!(read("milestones_backup_2.yaml"), "third: [broken");
+    }
+
+    #[test]
+    fn a_good_missing_or_empty_file_makes_no_backup() {
+        let path = temp_file("nobackup");
+        write_file(&path, &[entry("M1", false)]).unwrap(); // missing before
+        write_file(&path, &[entry("M1", true)]).unwrap(); // good before
+        fs::write(&path, "  \n").unwrap();
+        write_file(&path, &[entry("M2", false)]).unwrap(); // empty before
+        let names: Vec<String> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["milestones.yaml".to_string()]);
+    }
+
+    #[test]
+    fn a_backup_name_that_is_taken_by_anything_is_skipped() {
+        let path = temp_file("takenname");
+        fs::write(&path, "not: [valid").unwrap();
+        fs::create_dir(path.with_file_name("milestones_backup.yaml")).unwrap();
+        fs::create_dir(path.with_file_name("milestones_backup_1.yaml")).unwrap();
+        write_file(&path, &[entry("M1", false)]).unwrap();
+        assert_eq!(
+            fs::read_to_string(path.with_file_name("milestones_backup_2.yaml")).unwrap(),
+            "not: [valid"
+        );
+    }
+
+    #[test]
+    fn the_board_shows_only_the_focus_milestone_or_everything() {
+        let tickets = vec![
+            ticket("A-1", "OPEN", Some("M1")),
+            ticket("A-2", "DONE", Some("M1")),
+            ticket("A-3", "OPEN", Some("M2")),
+            ticket("A-4", "OPEN", None),
+            ticket("A-5", "CANCELED", Some(" M1 ")),
+        ];
+        let ids = |v: Vec<Ticket>| v.iter().map(|t| t.frontmatter.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(board_tickets(&tickets, Some("M1"))), vec!["A-1", "A-2", "A-5"]);
+        assert_eq!(ids(board_tickets(&tickets, Some("M2"))), vec!["A-3"]);
+        assert_eq!(ids(board_tickets(&tickets, None)), vec!["A-1", "A-2", "A-3", "A-4", "A-5"]);
     }
 
     #[test]

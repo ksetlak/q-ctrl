@@ -141,4 +141,138 @@ fn dragging_in_the_milestones_view() {
         moves.borrow().as_slice(),
         &[("A-4".to_string(), "M2".to_string()), ("A-4".to_string(), "M2".to_string())]
     );
+
+    board_switch(&app);
+    board_drops(&app);
+}
+
+fn board_ticket(id: &str, status: &str, milestone: Option<&str>) -> crate::ticket::Ticket {
+    crate::ticket::Ticket {
+        frontmatter: crate::ticket::TicketFrontmatter {
+            id: id.to_string(),
+            title: format!("Ticket {id}"),
+            status: status.to_string(),
+            priority: "must".to_string(),
+            ticket_type: "feature".to_string(),
+            order: None,
+            milestone: milestone.map(String::from),
+        },
+        body: String::new(),
+        path: std::path::PathBuf::new(),
+    }
+}
+
+fn rows(model: slint::ModelRc<TicketData>) -> usize {
+    use slint::Model;
+    model.row_count()
+}
+
+/// The "Current milestone" / "All tasks" switch decides which tickets the board shows.
+fn board_switch(app: &AppWindow) {
+    let dir = std::env::temp_dir().join(format!("qctrl-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("milestones.yaml"); // missing: nothing is closed
+    let tickets = vec![
+        board_ticket("A-1", "OPEN", Some("M1")),
+        board_ticket("A-2", "DONE", Some("M1")),
+        board_ticket("A-3", "OPEN", Some("M2")),
+        board_ticket("A-4", "READY", None),
+        board_ticket("A-5", "CANCELED", Some("M1")),
+    ];
+
+    assert!(!app.get_board_all(), "the board starts on the current milestone");
+    populate_board(app, &tickets, &path);
+    assert_eq!(app.get_current_milestone(), "M1");
+    assert_eq!(rows(app.get_tickets_open()), 1, "current milestone: only A-1 is open");
+    assert_eq!(rows(app.get_tickets_ready()), 0, "a ticket without a milestone is hidden");
+    assert_eq!(rows(app.get_tickets_done()), 1);
+    assert_eq!(rows(app.get_tickets_canceled()), 1);
+
+    app.set_board_all(true);
+    populate_board(app, &tickets, &path);
+    assert_eq!(rows(app.get_tickets_open()), 2, "all tasks: every ticket");
+    assert_eq!(rows(app.get_tickets_ready()), 1);
+
+    // With every milestone closed there is no current milestone: the board shows
+    // everything, whatever the switch says.
+    app.set_board_all(false);
+    std::fs::write(&path, "milestones:\n  - name: \"M1\"\n    closed: true\n  - name: \"M2\"\n    closed: true\n").unwrap();
+    populate_board(app, &tickets, &path);
+    assert_eq!(app.get_current_milestone(), "");
+    assert_eq!(rows(app.get_tickets_open()), 2, "no current milestone: all tasks");
+    assert_eq!(rows(app.get_tickets_ready()), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On the board a card must be dropped inside a column.
+fn board_drops(app: &AppWindow) {
+    let win = app.window();
+    app.set_view(0);
+    app.set_board_all(true);
+    let tickets = vec![
+        board_ticket("A-1", "OPEN", Some("M1")),
+        board_ticket("A-2", "OPEN", Some("M1")),
+        board_ticket("A-3", "READY", Some("M1")),
+    ];
+    populate_board(app, &tickets, std::path::Path::new("/nonexistent/milestones.yaml"));
+
+    let moves: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = moves.clone();
+    app.on_reorder_ticket(move |id, _after, status| sink.borrow_mut().push((id.to_string(), status.to_string())));
+    let weak = app.as_weak();
+    let all = tickets.clone();
+    app.on_drag_started_rust(move |id| {
+        if let Some(t) = all.iter().find(|t| t.frontmatter.id == id.as_str()) {
+            weak.unwrap().set_drag_ghost_ticket(to_ticket_data(t));
+        }
+    });
+
+    let rect = |e: &i_slint_backend_testing::ElementHandle| {
+        let (p, z) = (e.absolute_position(), e.size());
+        (p.x, p.y, z.width, z.height)
+    };
+    let mut cols: Vec<(f32, f32, f32, f32)> =
+        i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "KanbanColumn")
+            .map(|e| rect(&e))
+            .collect();
+    cols.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut cards: Vec<(f32, f32, f32, f32)> =
+        i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "TicketCard")
+            .map(|e| rect(&e))
+            .collect();
+    cards.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let note = format!("window {:?}, columns {:?}, cards {:?}", win.size(), cols, cards);
+    // The seventh column (DONE) starts at x=1400, outside the window, so it is not listed.
+    assert!(cols.len() >= 6, "at least six columns are in the window: {note}");
+    assert_eq!(cards.len(), 3, "three cards: {note}");
+    let centre_x = |c: (f32, f32, f32, f32)| c.0 + c.2 / 2.0;
+    let (press_x, press_y) = (centre_x(cards[0]), cards[0].1 + cards[0].3 / 2.0);
+    let drop_y = cards[0].1 + 20.0;
+    let win_w = win.size().width as f32;
+    assert!(centre_x(cols[1]) < win_w, "the second column is visible: {note}");
+
+    // (label, release x, release y, expected column under the cursor, expected status)
+    let drops: [(&str, f32, f32, &str, Option<&str>); 6] = [
+        ("another column", centre_x(cols[1]), drop_y, "READY", Some("READY")),
+        ("own column", centre_x(cols[0]), drop_y, "OPEN", Some("OPEN")),
+        ("gap between columns", (cols[0].0 + cols[0].2 + cols[1].0) / 2.0, drop_y, "", None),
+        ("left of the first column", cols[0].0 - 3.0, drop_y, "", None),
+        ("outside the window on the right", win_w + 100.0, drop_y, "", None),
+        ("header area", centre_x(cols[1]), 20.0, "", None),
+    ];
+    for (label, x, y, column, status) in drops {
+        let before = moves.borrow().len();
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
+        win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+        assert_eq!(app.get_drag_id(), "A-1", "{label}: picked up A-1: {note}");
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, y) });
+        assert_eq!(app.get_drag_hover_col(), column, "{label}: column under ({x}, {y}): {note}");
+        win.dispatch_event(WindowEvent::PointerReleased { position: at(x, y), button: PointerEventButton::Left });
+        let got: Vec<(String, String)> = moves.borrow()[before..].to_vec();
+        match status {
+            Some(s) => assert_eq!(got, vec![("A-1".to_string(), s.to_string())], "{label}: drop: {note}"),
+            None => assert!(got.is_empty(), "{label}: nothing changes, got {got:?}: {note}"),
+        }
+    }
 }
