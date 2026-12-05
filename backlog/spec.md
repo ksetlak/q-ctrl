@@ -42,6 +42,16 @@ Items in `backlog/archive/` shown in a separate view, not part of the main Kanba
 
 `order` field (float) in frontmatter. Drag-and-drop within a column writes a new value using midpoint insertion. Rebalance when float precision runs out.
 
+### Milestones
+
+A ticket's `milestone` field names its milestone. A second view, Milestones, shows one column per milestone in a fixed order, and the board header shows the progress of the current milestone. Decision: [ADR-0005](../docs/adrs/0005-milestone-order-and-state.md).
+
+- **Order and state** live in `backlog/milestones.yaml`: a list of names in order, each with an optional `closed: true`. A milestone that tickets use but the file doesn't list follows the listed ones in natural order. A missing or unparseable file means nothing is closed.
+- **Done** is status `DONE`. **Canceled** tickets are left out of the view. **Not done** is every other status.
+- **Move:** only a not-done ticket can be dragged to another milestone, and only to one that isn't closed. The move rewrites the ticket's `milestone` line and nothing else. The "No milestone" column (tickets with no milestone) accepts no drops.
+- **Close:** allowed when no ticket in the milestone is not done (after confirmation). **Reopen** needs no confirmation. Closing and reopening change only `milestones.yaml`.
+- **Current milestone:** the first milestone in order that isn't closed. Its progress is the number of done tickets out of done plus not done.
+
 ### Filesystem
 
 App watches `backlog/items/` and `backlog/archive/` for changes and hot-reloads. Fall back to manual refresh if this proves problematic.

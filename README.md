@@ -16,6 +16,7 @@ Q-CTRL reads your backlog directly from Markdown files on disk, lets you drag ca
 - Drag cards within a column to reorder them
 - Click any card to view and edit its fields (title, priority, type, milestone, body)
 - Create new tickets directly from the board
+- A **Milestones** view groups tickets by milestone, moves them between milestones by dragging, and closes a milestone when nothing in it is left to do. The board header shows the progress of the current milestone
 - All changes write back to the Markdown files immediately — your AI agent sees them on next run
 
 ## Who it's for
@@ -69,6 +70,26 @@ Q-CTRL uses the folder you start it from as the project root, if that folder has
 - **macOS, started from Finder:** when you double-click the binary in Finder, the folder dialog opens without focus. Click its title bar once and it works. Starting Q-CTRL from Terminal doesn't have this ([ADR-0004](docs/adrs/0004-folder-picker-and-supported-platforms.md)).
 
 Paths always resolve against the project root, never against where the binary sits. A copy of the binary at the project root also works. See [ADR-0004](docs/adrs/0004-folder-picker-and-supported-platforms.md) for the reasoning.
+
+### Milestones
+
+The **Milestones** button in the header switches from the board to a view with one column per milestone, in order from left to right. A milestone is the value of a ticket's `milestone` field.
+
+- Each column shows its progress and two lists: **Not done** (every status except DONE and CANCELED) and **Done**. Canceled tickets are not shown or counted.
+- Drag a not-done card to another milestone to change its `milestone` line. Done cards can't be dragged, and nothing can be dropped on a closed milestone or on the "No milestone" column.
+- **Close milestone** is available when nothing in the milestone is left to do, and asks for confirmation. **Reopen** brings a closed milestone back at once.
+- The board header shows the **current milestone**, the first one in order that isn't closed, with its progress. Click it to open the Milestones view.
+
+The order of the milestones and which ones are closed are stored in `backlog/milestones.yaml`, a list of names in order, each with an optional `closed: true`:
+
+```yaml
+milestones:
+  - name: "v0.1"
+    closed: true
+  - name: "v1.0"
+```
+
+Edit it by hand to reorder the milestones. A milestone that tickets use but the file doesn't list comes after the listed ones, in natural order (`M2` before `M10`). Without the file, no milestone is closed. Q-CTRL creates the file the first time you close or reopen a milestone. See [ADR-0005](docs/adrs/0005-milestone-order-and-state.md).
 
 ### Supported platforms
 

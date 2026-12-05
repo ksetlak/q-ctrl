@@ -39,3 +39,4 @@ Leave superseded ADRs in place — they are the historical record. Update their 
 | [0002](./0002-distribution-standalone-binary.md) | Distribution — standalone binary | ACCEPTED |
 | [0003](./0003-filesystem-watching-strategy.md) | Filesystem watching strategy | DRAFT |
 | [0004](./0004-folder-picker-and-supported-platforms.md) | Folder picker and supported platforms | ACCEPTED |
+| [0005](./0005-milestone-order-and-state.md) | Milestone order and state | DRAFT |
