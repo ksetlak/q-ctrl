@@ -66,13 +66,14 @@ Q-CTRL uses the folder you start it from as the project root, if that folder has
 
 - If the chosen folder has no `backlog/items/`, a small window says so and offers **Choose another folder** or **Quit**.
 - If you cancel the dialog, or it can't be shown, Q-CTRL prints `qctrl: no folder chosen, exiting.` and exits with status 0.
+- **macOS, started from Finder:** when you double-click the binary in Finder, the folder dialog opens without focus. Click its title bar once and it works. Starting Q-CTRL from Terminal doesn't have this ([ADR-0004](docs/adrs/0004-folder-picker-and-supported-platforms.md)).
 
 Paths always resolve against the project root, never against where the binary sits. A copy of the binary at the project root also works. See [ADR-0004](docs/adrs/0004-folder-picker-and-supported-platforms.md) for the reasoning.
 
 ### Supported platforms
 
 - **Linux:** GNOME, KDE Plasma, and desktops built on them, on glibc 2.35 or newer, with `fontconfig` installed. Only GNOME has been run so far. KDE is expected to work.
-- **macOS:** the versions each release is tested on.
+- **macOS:** the versions each release is tested on. If you start Q-CTRL by double-clicking the binary in Finder, the folder dialog opens without focus: click its title bar once and it works. Starting from Terminal doesn't have this. See [ADR-0004](docs/adrs/0004-folder-picker-and-supported-platforms.md).
 - **Everything else** (minimal window managers, containers, very old distributions) is best-effort, with no tests or workarounds.
 
 ---

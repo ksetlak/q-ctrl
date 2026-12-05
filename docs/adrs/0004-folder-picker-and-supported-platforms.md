@@ -69,11 +69,13 @@ The exact `rfd` feature list is set in the implementation (SB-024, slice 3) and 
 - On Linux a failed dialog and a cancel look the same, so a broken environment produces a quiet exit with one terminal line.
 - KDE and X11 rest on the source reading until someone runs them.
 - One new crate with its dependencies (check 1 found 3 new lock entries; the Linux count isn't measured).
+- On macOS, when Q-CTRL is started by double-clicking the binary in Finder, the folder dialog opens without focus. Clicks on folders are ignored until its title bar is clicked once. Started from Terminal, it takes clicks straight away. Two fixes were tried and only the Terminal case was fixed. Accepted as a known limit; a real fix is tracked in SB-038.
 
 ### Mitigations
 
 - The README and each release's notes state the supported range, including `fontconfig` and glibc 2.35 or newer.
 - Check 2 passed: the Linux CI build with `rfd` needed no new system package, and the binary's required libraries didn't change. If a later change adds a package or grows the list, the CI guard (Decision 7) fails the build and the work goes back to the operator.
+- The README tells macOS users what to do about the Finder case: click the dialog's title bar once. The release notes list it under known limits.
 - A KDE test can be added whenever a KDE machine is available. It would be an addition, not a blocker.
 
 ## Open Questions
@@ -98,3 +100,4 @@ The exact `rfd` feature list is set in the implementation (SB-024, slice 3) and 
 | 2026-12-05 | Krzysiek (draft prepared with AI assistance) | Closed the remaining open questions: KDE is expected to work and not run, accepted for v0.2. A CI guard on the Linux required-library list is decided (Decision 7) | 1.2 |
 | 2026-12-05 | Krzysiek | Accepted by the operator | 1.3 |
 | 2026-12-05 | Krzysiek | Decision 4: approved in advance a native two-button message box as the fallback if the retry path fails a manual check | 1.4 |
+| 2026-12-05 | Krzysiek | Consequences: the macOS Finder double-click focus limitation is recorded (tracked in SB-038); decisions unchanged | 1.5 |
