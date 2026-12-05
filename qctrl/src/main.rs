@@ -2,6 +2,8 @@ mod milestones;
 mod prompts;
 mod root;
 mod ticket;
+#[cfg(test)]
+mod ui_tests;
 
 use std::sync::{Arc, Mutex};
 use prompts::DialogPrompts;

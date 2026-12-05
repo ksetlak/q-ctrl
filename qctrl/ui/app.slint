@@ -842,7 +842,7 @@ export component AppWindow inherits Window {
     in property <int> current-done: 0;
     in property <int> current-total: 0;
     private property <length> ms-scroll-x: 0px;
-    private property <int> ms-hover-index: -1;
+    in-out property <int> ms-hover-index: -1; // in-out so the drag tests can read it
     private property <bool> confirm-close-visible: false;
     private property <string> confirm-close-name: "";
     callback move-to-milestone(string, string);
@@ -876,9 +876,9 @@ export component AppWindow inherits Window {
     private property <length> board-scroll-y: 0px;
 
     // --- Drag state ---
-    private property <string> drag-id: "";
-    private property <length> drag-x: 0px;
-    private property <length> drag-y: 0px;
+    in-out property <string> drag-id: ""; // drag-id, drag-x, drag-y: in-out so the drag tests can read them
+    in-out property <length> drag-x: 0px;
+    in-out property <length> drag-y: 0px;
     private property <length> drag-start-x: 0px;
     private property <length> drag-start-y: 0px;
     private property <string> drag-hover-col: "";

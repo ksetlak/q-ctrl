@@ -20,6 +20,11 @@ rfd = "0.18"
 [build-dependencies]
 slint-build = "1"
 
+# Fake window and pointer events for the drag tests in ui_tests.rs. Test builds only,
+# never in the released binary. Same Slint release as `slint` (SB-012).
+[dev-dependencies]
+i-slint-backend-testing = "1"
+
 # macOS only: activate the app before the first native folder dialog, so the
 # dialog receives clicks (see prompts.rs). Same versions and a subset of the
 # features rfd 0.18 already uses, so Cargo.lock gains no packages.

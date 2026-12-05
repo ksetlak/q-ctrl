@@ -3916,6 +3916,7 @@ name = "qctrl"
 version = "0.1.0"
 dependencies = [
  "env_logger",
+ "i-slint-backend-testing",
  "log",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
