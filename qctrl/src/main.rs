@@ -1,3 +1,4 @@
+mod milestones;
 mod prompts;
 mod root;
 mod ticket;
@@ -41,7 +42,49 @@ fn filter_model(tickets: &[Ticket], status: &str) -> slint::ModelRc<TicketData> 
     slint::ModelRc::new(slint::VecModel::from(matching))
 }
 
-fn populate_board(app: &AppWindow, tickets: &[Ticket]) {
+fn ticket_model(tickets: &[Ticket]) -> slint::ModelRc<TicketData> {
+    slint::ModelRc::new(slint::VecModel::from(
+        tickets.iter().map(to_ticket_data).collect::<Vec<_>>(),
+    ))
+}
+
+/// Fill the milestones view and the progress summary on the board.
+fn populate_milestones(app: &AppWindow, tickets: &[Ticket], milestones_path: &std::path::Path) {
+    let file = milestones::read_file(milestones_path);
+    let views = milestones::build(tickets, &file);
+
+    let data: Vec<MilestoneData> = views
+        .iter()
+        .map(|v| MilestoneData {
+            name: v.name.clone().into(),
+            label: if v.unassigned { "No milestone".into() } else { v.name.clone().into() },
+            closed: v.closed,
+            droppable: v.droppable(),
+            can_close: v.can_close(),
+            done_count: v.done.len() as i32,
+            total_count: v.total() as i32,
+            not_done: ticket_model(&v.not_done),
+            done: ticket_model(&v.done),
+        })
+        .collect();
+    app.set_milestones(slint::ModelRc::new(slint::VecModel::from(data)));
+
+    match milestones::current(&views) {
+        Some(v) => {
+            app.set_current_milestone(v.name.clone().into());
+            app.set_current_done(v.done.len() as i32);
+            app.set_current_total(v.total() as i32);
+        }
+        None => {
+            app.set_current_milestone("".into());
+            app.set_current_done(0);
+            app.set_current_total(0);
+        }
+    }
+}
+
+fn populate_board(app: &AppWindow, tickets: &[Ticket], milestones_path: &std::path::Path) {
+    populate_milestones(app, tickets, milestones_path);
     info!("Populating board with {} total tickets", tickets.len());
     app.set_tickets_open(filter_model(tickets, "OPEN"));
     app.set_tickets_ready(filter_model(tickets, "READY"));
@@ -108,6 +151,7 @@ fn main() {
     let archive_dir = root.join("backlog").join("archive");
     let template_path = root.join("backlog").join("_template.md");
     let answers_path = root.join(".copier-answers.yml");
+    let milestones_path = root.join("backlog").join("milestones.yaml");
 
     info!("items_dir:     {:?}", items_dir);
     info!("archive_dir:   {:?}", archive_dir);
@@ -117,7 +161,7 @@ fn main() {
     let tickets = Arc::new(Mutex::new(load_tickets(&items_dir)));
 
     let app = AppWindow::new().expect("Failed to create application window");
-    populate_board(&app, &tickets.lock().unwrap());
+    populate_board(&app, &tickets.lock().unwrap(), &milestones_path);
 
     // --- New item: requested (compute next ID) ---
     {
@@ -148,6 +192,7 @@ fn main() {
         let answers_path_c = answers_path.clone();
         let template_path_c = template_path.clone();
         let tickets_c = tickets.clone();
+        let milestones_path_c = milestones_path.clone();
         app.on_new_item_confirmed(move |title, priority| {
             let app = match app_weak.upgrade() {
                 Some(a) => a,
@@ -183,7 +228,7 @@ fn main() {
                     }
                     let fresh = load_tickets(&items_dir_c);
                     *tickets_c.lock().unwrap() = fresh;
-                    populate_board(&app, &tickets_c.lock().unwrap());
+                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
                     app.set_dialog_visible(false);
                 }
                 Err(e) => {
@@ -223,6 +268,7 @@ fn main() {
         let app_weak = app.as_weak();
         let items_dir_c = items_dir.clone();
         let tickets_c = tickets.clone();
+        let milestones_path_c = milestones_path.clone();
         app.on_reorder_ticket(move |dragged_id, after_id, column_status| {
             let app = match app_weak.upgrade() {
                 Some(a) => a,
@@ -257,9 +303,110 @@ fn main() {
                     info!("Dropped {} in {} @ {:.6}", dragged_id, column_status, order);
                     let fresh = load_tickets(&items_dir_c);
                     *tickets_c.lock().unwrap() = fresh;
-                    populate_board(&app, &tickets_c.lock().unwrap());
+                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
                 }
                 Err(e) => warn!("Drop failed: {}", e),
+            }
+        });
+    }
+
+    // --- Milestones: move a not-done ticket to another milestone ---
+    {
+        let app_weak = app.as_weak();
+        let items_dir_c = items_dir.clone();
+        let tickets_c = tickets.clone();
+        let milestones_path_c = milestones_path.clone();
+        app.on_move_to_milestone(move |id, target| {
+            let app = match app_weak.upgrade() {
+                Some(a) => a,
+                None => return,
+            };
+            let id = id.to_string();
+            let target = target.to_string();
+
+            // Check again against what is on disk now: only a ticket that is
+            // not done can move, and only to an open (not closed) milestone.
+            let locked = tickets_c.lock().unwrap();
+            let allowed = locked.iter().find(|t| t.frontmatter.id == id).map(|t| {
+                !milestones::is_done(t) && !milestones::is_canceled(t)
+            }).unwrap_or(false);
+            let file = milestones::read_file(&milestones_path_c);
+            let views = milestones::build(&locked, &file);
+            drop(locked);
+            let target_open = views.iter().any(|v| v.name == target && v.droppable());
+            if !allowed || !target_open {
+                warn!("Move of {} to milestone {:?} refused", id, target);
+                return;
+            }
+
+            info!("Moving {} to milestone {:?}", id, target);
+            match ticket::write_milestone(&items_dir_c.join(format!("{}.md", id)), &target) {
+                Ok(()) => {
+                    *tickets_c.lock().unwrap() = load_tickets(&items_dir_c);
+                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
+                }
+                Err(e) => warn!("Move failed: {}", e),
+            }
+        });
+    }
+
+    // --- Milestones: close and reopen ---
+    {
+        let app_weak = app.as_weak();
+        let tickets_c = tickets.clone();
+        let milestones_path_c = milestones_path.clone();
+        app.on_close_milestone(move |name| {
+            let app = match app_weak.upgrade() {
+                Some(a) => a,
+                None => return,
+            };
+            let name = name.to_string();
+            let locked = tickets_c.lock().unwrap();
+            let file = milestones::read_file(&milestones_path_c);
+            let mut views = milestones::build(&locked, &file);
+            // Closing is only allowed when nothing in the milestone is left to do.
+            match views.iter_mut().find(|v| v.name == name && !v.unassigned) {
+                Some(v) if v.can_close() => v.closed = true,
+                _ => {
+                    warn!("Close of milestone {:?} refused", name);
+                    return;
+                }
+            }
+            let entries = milestones::entries_of(&views);
+            drop(locked);
+            match milestones::write_file(&milestones_path_c, &entries) {
+                Ok(()) => {
+                    info!("Closed milestone {:?}", name);
+                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
+                }
+                Err(e) => warn!("Close failed: {}", e),
+            }
+        });
+    }
+    {
+        let app_weak = app.as_weak();
+        let tickets_c = tickets.clone();
+        let milestones_path_c = milestones_path.clone();
+        app.on_reopen_milestone(move |name| {
+            let app = match app_weak.upgrade() {
+                Some(a) => a,
+                None => return,
+            };
+            let name = name.to_string();
+            let locked = tickets_c.lock().unwrap();
+            let file = milestones::read_file(&milestones_path_c);
+            let mut views = milestones::build(&locked, &file);
+            if let Some(v) = views.iter_mut().find(|v| v.name == name && !v.unassigned) {
+                v.closed = false;
+            }
+            let entries = milestones::entries_of(&views);
+            drop(locked);
+            match milestones::write_file(&milestones_path_c, &entries) {
+                Ok(()) => {
+                    info!("Reopened milestone {:?}", name);
+                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
+                }
+                Err(e) => warn!("Reopen failed: {}", e),
             }
         });
     }
@@ -305,6 +452,7 @@ fn main() {
         let app_weak = app.as_weak();
         let items_dir_c = items_dir.clone();
         let tickets_c = tickets.clone();
+        let milestones_path_c = milestones_path.clone();
         app.on_edit_confirmed(move |id, title, priority_idx, type_idx, milestone, body| {
             let app = match app_weak.upgrade() {
                 Some(a) => a,
@@ -325,7 +473,7 @@ fn main() {
                     info!("Edited ticket {} (priority={}, type={})", id, priority, ticket_type);
                     let fresh = load_tickets(&items_dir_c);
                     *tickets_c.lock().unwrap() = fresh;
-                    populate_board(&app, &tickets_c.lock().unwrap());
+                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
                     app.set_edit_visible(false);
                 }
                 Err(e) => {

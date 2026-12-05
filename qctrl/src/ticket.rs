@@ -325,6 +325,56 @@ pub fn write_order(path: &Path, new_order: f64) -> Result<(), String> {
         .map_err(|e| format!("Cannot write {:?}: {}", path, e))
 }
 
+/// A milestone name as it goes into the frontmatter. Names that would not
+/// read back as text (`1.0`, `true`, anything starting with a digit or a
+/// symbol) are quoted.
+fn milestone_scalar(name: &str) -> String {
+    let plain = name.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        && !matches!(name.to_ascii_lowercase().as_str(), "true" | "false" | "null" | "yes" | "no" | "on" | "off");
+    if plain {
+        name.to_string()
+    } else {
+        format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+/// Write a new `milestone` value into a ticket's frontmatter on disk.
+/// Replaces the `milestone:` line, or adds one before `dependencies:` (or at
+/// the end) when the ticket has none. Everything else is preserved verbatim.
+pub fn write_milestone(path: &Path, milestone: &str) -> Result<(), String> {
+    let content = fs::read_to_string(path)
+        .map_err(|e| format!("Cannot read {:?}: {}", path, e))?;
+    let (lines, body) = split_ticket(&content, path)?;
+    let new_line = format!("milestone: {}", milestone_scalar(milestone));
+
+    let mut written = false;
+    let mut out: Vec<String> = lines
+        .into_iter()
+        .map(|line| {
+            if line.starts_with("milestone:") {
+                written = true;
+                new_line.clone()
+            } else {
+                line
+            }
+        })
+        .collect();
+    if !written {
+        match out.iter().position(|l| l.starts_with("dependencies:")) {
+            Some(i) => out.insert(i, new_line),
+            None => {
+                while out.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+                    out.pop();
+                }
+                out.push(new_line);
+            }
+        }
+    }
+    fs::write(path, assemble(&out, &body))
+        .map_err(|e| format!("Cannot write {:?}: {}", path, e))
+}
+
 /// Edit a ticket's user-facing fields in one pass.
 /// Only the listed fields are touched; all other frontmatter and the body
 /// are preserved verbatim.
@@ -906,5 +956,56 @@ mod tests {
         write_order(&path, 3.0).unwrap();
         assert_eq!(order_of(&dir, "A-001"), Some(3.0));
         assert_eq!(parse_ticket(&path).unwrap().body, "body");
+    }
+
+    fn milestone_of(path: &Path) -> Option<String> {
+        parse_ticket(path).unwrap().frontmatter.milestone
+    }
+
+    #[test]
+    fn writing_a_milestone_replaces_the_line_and_keeps_the_rest() {
+        let dir = temp_dir("ms-replace");
+        let path = dir.join("A-001.md");
+        fs::write(&path, "---\nid: A-001\ntitle: t\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: M1\ndependencies: []\n---\n\nbody\n").unwrap();
+        write_milestone(&path, "M2").unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "---\nid: A-001\ntitle: t\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: M2\ndependencies: []\n---\n\nbody\n"
+        );
+    }
+
+    #[test]
+    fn writing_a_milestone_adds_a_missing_line_before_dependencies() {
+        let dir = temp_dir("ms-add");
+        let path = dir.join("A-001.md");
+        fs::write(&path, "---\nid: A-001\ntitle: t\nstatus: OPEN\ntype: feature\npriority: must\ndependencies: []\n---\n\nbody\n").unwrap();
+        write_milestone(&path, "M2").unwrap();
+        assert_eq!(milestone_of(&path), Some("M2".to_string()));
+        assert_eq!(parse_ticket(&path).unwrap().body, "body");
+
+        write_ordered(&dir, "A-002", "OPEN", None);
+        let p2 = dir.join("A-002.md");
+        write_milestone(&p2, "M3").unwrap();
+        assert_eq!(milestone_of(&p2), Some("M3".to_string()));
+    }
+
+    #[test]
+    fn a_numeric_looking_milestone_is_quoted_and_reads_back_as_text() {
+        let dir = temp_dir("ms-quote");
+        write_ordered(&dir, "A-001", "OPEN", None);
+        let path = dir.join("A-001.md");
+        write_milestone(&path, "1.0").unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("milestone: \"1.0\""));
+        assert_eq!(milestone_of(&path), Some("1.0".to_string()));
+        write_milestone(&path, "v1.0").unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("milestone: v1.0\n"));
+    }
+
+    #[test]
+    fn an_unquoted_numeric_milestone_typed_by_hand_still_loads() {
+        let dir = temp_dir("ms-hand-number");
+        let path = dir.join("A-001.md");
+        fs::write(&path, "---\nid: A-001\ntitle: t\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: 1.0\n---\n\nbody\n").unwrap();
+        assert_eq!(milestone_of(&path), Some("1.0".to_string()));
     }
 }

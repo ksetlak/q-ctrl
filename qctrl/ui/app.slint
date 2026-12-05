@@ -86,6 +86,23 @@ component TicketCard inherits Rectangle {
     }
 }
 
+// One milestone as the milestones view shows it (SB-012 prototype).
+export struct MilestoneData {
+    name: string,
+    // What to show: the name, or "No milestone" for tickets without one.
+    label: string,
+    closed: bool,
+    // Tickets can be dropped here (not closed, not the "no milestone" group).
+    droppable: bool,
+    // Nothing is left to do, so the milestone can be closed.
+    can-close: bool,
+    done-count: int,
+    // Done plus not done. Canceled tickets are not counted.
+    total-count: int,
+    not-done: [TicketData],
+    done: [TicketData],
+}
+
 component AppButton inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
@@ -458,6 +475,300 @@ component DragGhost inherits Rectangle {
     }
 }
 
+// A compact ticket card for the milestones view. Not-done cards can be dragged
+// to another milestone, done cards only open the edit dialog.
+component MilestoneCard inherits Rectangle {
+    in property <TicketData> ticket;
+    in property <bool> draggable: false;
+    in property <bool> is-dragging: false;
+    in property <bool> muted: false;
+
+    callback card-pressed(string, length, length);
+    callback card-moved(length, length);
+    callback card-released(length, length);
+    callback open(string);
+
+    height: 52px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: is-dragging ? #2563eb : Palette.border;
+    background: is-dragging ? Palette.selection-background : Palette.control-background;
+    opacity: is-dragging ? 0.5 : muted ? 0.65 : 1.0;
+
+    HorizontalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        Rectangle {
+            width: 4px;
+            border-radius: 6px;
+            background: ticket.priority-colour;
+        }
+
+        VerticalLayout {
+            padding: 6px;
+            spacing: 2px;
+            alignment: center;
+
+            Text {
+                text: ticket.id + "  " + ticket.status;
+                font-size: 10px;
+                color: Palette.control-foreground.transparentize(0.4);
+                overflow: elide;
+            }
+            Text {
+                text: ticket.title;
+                font-size: 12px;
+                color: Palette.foreground;
+                overflow: elide;
+            }
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: draggable ? move : pointer;
+        pointer-event(e) => {
+            if draggable {
+                if e.kind == PointerEventKind.down {
+                    card-pressed(
+                        ticket.id,
+                        self.mouse-x + root.absolute-position.x,
+                        self.mouse-y + root.absolute-position.y
+                    );
+                } else if e.kind == PointerEventKind.move {
+                    card-moved(
+                        self.mouse-x + root.absolute-position.x,
+                        self.mouse-y + root.absolute-position.y
+                    );
+                } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                    card-released(
+                        self.mouse-x + root.absolute-position.x,
+                        self.mouse-y + root.absolute-position.y
+                    );
+                }
+            }
+        }
+        clicked => {
+            if !draggable {
+                open(ticket.id);
+            }
+        }
+    }
+}
+
+// One milestone: its name, progress, a close or reopen button, then the
+// tickets that are not done and the ones that are.
+component MilestoneColumn inherits Rectangle {
+    in property <MilestoneData> m;
+    in property <string> dragged-id: "";
+    in property <bool> is-hover: false;
+
+    callback card-pressed(string, length, length);
+    callback card-moved(length, length);
+    callback card-released(length, length);
+    callback open(string);
+    callback close-requested();
+    callback reopen-requested();
+
+    width: 300px;
+    border-radius: 8px;
+    background: is-hover && dragged-id != ""
+        ? Palette.selection-background
+        : Palette.alternate-background;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            height: 24px;
+
+            Text {
+                text: m.label;
+                font-size: 14px;
+                font-weight: 700;
+                color: Palette.foreground;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if m.closed : Rectangle {
+                width: 58px;
+                height: 20px;
+                border-radius: 10px;
+                background: #16a34a33;
+                Text {
+                    text: "Closed";
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: #16a34a;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            height: 16px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Palette.border;
+                    Rectangle {
+                        x: 0px;
+                        width: m.total-count == 0 ? 0px : parent.width * m.done-count / m.total-count;
+                        border-radius: 3px;
+                        background: m.closed ? #16a34a : #2563eb;
+                    }
+                }
+            }
+            Text {
+                text: m.done-count + " / " + m.total-count + " done";
+                font-size: 11px;
+                color: Palette.foreground.transparentize(0.3);
+                vertical-alignment: center;
+            }
+        }
+
+        if m.name != "" && !m.closed : HorizontalLayout {
+            spacing: 8px;
+            height: 32px;
+            alignment: start;
+            AppButton {
+                label: "Close milestone";
+                enabled: m.can-close;
+                min-width: 120px;
+                clicked => { close-requested(); }
+            }
+            if !m.can-close : Text {
+                text: m.not-done.length + " left to do";
+                font-size: 11px;
+                color: Palette.foreground.transparentize(0.4);
+                vertical-alignment: center;
+            }
+        }
+
+        if m.closed : HorizontalLayout {
+            height: 32px;
+            alignment: start;
+            AppButton {
+                label: "Reopen";
+                min-width: 80px;
+                clicked => { reopen-requested(); }
+            }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                spacing: 6px;
+                alignment: start;
+                padding: 2px;
+
+                Text {
+                    text: "Not done (" + m.not-done.length + ")";
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: Palette.foreground.transparentize(0.2);
+                }
+                if m.not-done.length == 0 : Text {
+                    text: "Nothing left to do";
+                    font-size: 11px;
+                    color: Palette.foreground.transparentize(0.5);
+                }
+                for t[i] in m.not-done : MilestoneCard {
+                    ticket: t;
+                    width: 252px;
+                    draggable: !m.closed;
+                    is-dragging: t.id == dragged-id;
+                    card-pressed(id, ax, ay) => { root.card-pressed(id, ax, ay); }
+                    card-moved(ax, ay)       => { root.card-moved(ax, ay); }
+                    card-released(ax, ay)    => { root.card-released(ax, ay); }
+                    open(id)                 => { root.open(id); }
+                }
+
+                Text {
+                    text: "Done (" + m.done.length + ")";
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: Palette.foreground.transparentize(0.2);
+                }
+                for t[i] in m.done : MilestoneCard {
+                    ticket: t;
+                    width: 252px;
+                    muted: true;
+                    open(id) => { root.open(id); }
+                }
+            }
+        }
+    }
+}
+
+// A yes/no question over the board.
+component ConfirmDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> message;
+    in property <string> confirm-label: "OK";
+
+    callback confirm();
+    callback cancel();
+
+    background: #00000066;
+
+    // Swallows clicks, so nothing behind the dialog reacts.
+    TouchArea {}
+
+    Rectangle {
+        width: 420px;
+        height: 190px;
+        border-radius: 10px;
+        background: Palette.background;
+        border-width: 1px;
+        border-color: Palette.border;
+
+        VerticalBox {
+            padding: 24px;
+            spacing: 16px;
+
+            Text {
+                text: title;
+                font-size: 16px;
+                font-weight: 700;
+                color: Palette.foreground;
+            }
+            Text {
+                text: message;
+                font-size: 13px;
+                color: Palette.foreground;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+            }
+            HorizontalBox {
+                spacing: 8px;
+                alignment: end;
+
+                AppButton {
+                    label: "Cancel";
+                    clicked => { cancel(); }
+                }
+                AppButton {
+                    label: confirm-label;
+                    primary: true;
+                    min-width: 120px;
+                    clicked => { confirm(); }
+                }
+            }
+        }
+    }
+}
+
 // Shown before the board when a chosen folder is not a project. Closing the
 // window counts as Quit.
 export component FolderMessageWindow inherits Window {
@@ -521,6 +832,29 @@ export component AppWindow inherits Window {
     in property <[TicketData]> tickets-awaiting: [];
     in property <[TicketData]> tickets-canceled: [];
     in property <[TicketData]> tickets-done: [];
+
+    // --- Milestones (SB-012 prototype) ---
+    // 0 = board, 1 = milestones view.
+    in-out property <int> view: 0;
+    in property <[MilestoneData]> milestones: [];
+    // The first milestone that isn't closed, with its progress.
+    in property <string> current-milestone: "";
+    in property <int> current-done: 0;
+    in property <int> current-total: 0;
+    private property <length> ms-scroll-x: 0px;
+    private property <int> ms-hover-index: -1;
+    private property <bool> confirm-close-visible: false;
+    private property <string> confirm-close-name: "";
+    callback move-to-milestone(string, string);
+    callback close-milestone(string);
+    callback reopen-milestone(string);
+
+    // Which milestone column is under window x. A column is 300px wide with
+    // 10px between, and the first one starts 20px from the window edge
+    // (16px window padding and 4px inner padding).
+    pure function ms-col-index(x: length) -> int {
+        max(0, min(milestones.length - 1, floor((x - ms-scroll-x - 20px) / 310px)))
+    }
 
     in-out property <bool> dialog-visible: false;
     in-out property <string> dialog-title: "";
@@ -623,6 +957,17 @@ export component AppWindow inherits Window {
             }
 
             AppButton {
+                label: "Board";
+                primary: view == 0;
+                clicked => { view = 0; }
+            }
+            AppButton {
+                label: "Milestones";
+                primary: view == 1;
+                clicked => { view = 1; }
+            }
+
+            if view == 0 : AppButton {
                 label: "+ New Item";
                 primary: true;
                 clicked => {
@@ -632,10 +977,58 @@ export component AppWindow inherits Window {
                     new-item-requested();
                 }
             }
+
+            // Progress of the current milestone: the first one that isn't closed.
+            if current-milestone != "" : Rectangle {
+                width: 300px;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { view = 1; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    padding-left: 12px;
+                    Text {
+                        text: "Milestone " + current-milestone;
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 90px;
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: parent.width;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Palette.border;
+                            Rectangle {
+                                x: 0px;
+                                width: current-total == 0 ? 0px : parent.width * current-done / current-total;
+                                border-radius: 4px;
+                                background: #2563eb;
+                            }
+                        }
+                    }
+                    Text {
+                        text: current-done + " / " + current-total;
+                        font-size: 12px;
+                        color: Palette.foreground.transparentize(0.3);
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
 
+        // The board and the milestones view share this area; only one is visible.
+        Rectangle {
+        vertical-stretch: 1;
+
         board-scroll := ScrollView {
-            vertical-stretch: 1;
+            visible: view == 0;
+            width: 100%;
+            height: 100%;
             viewport-x <=> board-scroll-x;
             viewport-y <=> board-scroll-y;
 
@@ -737,6 +1130,48 @@ export component AppWindow inherits Window {
                 }
             }
         }
+
+        // --- Milestones view: one column per milestone, in order ---
+        ms-scroll := ScrollView {
+            visible: view == 1;
+            width: 100%;
+            height: 100%;
+            viewport-x <=> ms-scroll-x;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                padding: 4px;
+
+                for m[i] in milestones : MilestoneColumn {
+                    m: m;
+                    dragged-id: drag-id;
+                    is-hover: ms-hover-index == i && m.droppable;
+                    card-pressed(id, ax, ay) => {
+                        drag-id = id; drag-x = ax; drag-y = ay; drag-start-x = ax; drag-start-y = ay;
+                        ms-hover-index = ms-col-index(ax);
+                        drag-started-rust(id);
+                    }
+                    card-moved(ax, ay) => {
+                        drag-x = ax; drag-y = ay;
+                        ms-hover-index = ms-col-index(ax);
+                    }
+                    card-released(ax, ay) => {
+                        if drag-id != "" {
+                            if abs(ax - drag-start-x) < 4px && abs(ay - drag-start-y) < 4px { card-clicked(drag-id); }
+                            else if milestones[ms-col-index(ax)].droppable {
+                                move-to-milestone(drag-id, milestones[ms-col-index(ax)].name);
+                            }
+                            drag-id = ""; ms-hover-index = -1;
+                        }
+                    }
+                    open(id) => { card-clicked(id); }
+                    close-requested => { confirm-close-name = m.name; confirm-close-visible = true; }
+                    reopen-requested => { reopen-milestone(m.name); }
+                }
+            }
+        }
+        }
     }
 
     if drag-id != "" : DragGhost {
@@ -774,5 +1209,18 @@ export component AppWindow inherits Window {
             edit-visible = false;
             edit-cancelled();
         }
+    }
+
+    if confirm-close-visible : ConfirmDialog {
+        width: 100%;
+        height: 100%;
+        title: "Close milestone " + confirm-close-name + "?";
+        message: "Everything in it is done or canceled. You can reopen it later from the Milestones view.";
+        confirm-label: "Close milestone";
+        confirm => {
+            confirm-close-visible = false;
+            close-milestone(confirm-close-name);
+        }
+        cancel => { confirm-close-visible = false; }
     }
 }
