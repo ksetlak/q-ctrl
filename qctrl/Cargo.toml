@@ -20,9 +20,11 @@ rfd = "0.18"
 [build-dependencies]
 slint-build = "1"
 
-# macOS only: activate the app before the first native folder dialog, so the
-# dialog receives clicks (see prompts.rs). Same versions and a subset of the
-# features rfd 0.18 already uses, so Cargo.lock gains no packages.
+# macOS only: activate the app before and during the first native folder
+# dialog, so the dialog receives clicks (see prompts.rs). Same versions and a
+# subset of the features rfd 0.18 already uses, so Cargo.lock gains no packages.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow"] }
+# Main dispatch queue only (the crate requires "alloc").
+dispatch2 = { version = "0.3.1", default-features = false, features = ["alloc"] }
