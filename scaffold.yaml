@@ -14,4 +14,4 @@
 #           ready-to-paste prompt for the next role. You start each role in a
 #           new session.
 # If this is set incorrectly, Scaffold should still be able to find its way, but it works best when it's telling the truth. ;)
-subagents: false
+subagents: true
