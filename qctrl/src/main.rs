@@ -327,6 +327,13 @@ fn main() {
             // Check again against what is on disk now: only a ticket that is
             // not done can move, and only to an open (not closed) milestone.
             let locked = tickets_c.lock().unwrap();
+            // Dropping a card on the milestone it is already in changes nothing.
+            if locked.iter().any(|t| {
+                t.frontmatter.id == id
+                    && t.frontmatter.milestone.as_deref().unwrap_or("").trim() == target
+            }) {
+                return;
+            }
             let allowed = locked.iter().find(|t| t.frontmatter.id == id).map(|t| {
                 !milestones::is_done(t) && !milestones::is_canceled(t)
             }).unwrap_or(false);

@@ -683,7 +683,7 @@ component MilestoneColumn inherits Rectangle {
                     font-size: 11px;
                     color: Palette.foreground.transparentize(0.5);
                 }
-                for t[i] in m.not-done : MilestoneCard {
+                for t[i] in m.not-done : VerticalLayout { MilestoneCard {
                     ticket: t;
                     width: 252px;
                     draggable: !m.closed;
@@ -692,7 +692,7 @@ component MilestoneColumn inherits Rectangle {
                     card-moved(ax, ay)       => { root.card-moved(ax, ay); }
                     card-released(ax, ay)    => { root.card-released(ax, ay); }
                     open(id)                 => { root.open(id); }
-                }
+                } }
 
                 Text {
                     text: "Done (" + m.done.length + ")";
@@ -700,12 +700,12 @@ component MilestoneColumn inherits Rectangle {
                     font-weight: 700;
                     color: Palette.foreground.transparentize(0.2);
                 }
-                for t[i] in m.done : MilestoneCard {
+                for t[i] in m.done : VerticalLayout { MilestoneCard {
                     ticket: t;
                     width: 252px;
                     muted: true;
                     open(id) => { root.open(id); }
-                }
+                } }
             }
         }
     }
