@@ -1067,6 +1067,7 @@ fn auto_scroll_milestones(app: &AppWindow) {
     ticks(20);
     assert_eq!(first_x(), before, "nothing scrolls when all columns fit");
     release(app, left + 10.0, zone_y);
+}
 
 /// Broken YAML tickets stay on the board with a flag, and unreadable files show in the banner.
 fn board_broken_and_unreadable(app: &AppWindow) {
@@ -1109,3 +1110,4 @@ fn board_broken_and_unreadable(app: &AppWindow) {
     assert!(app.get_repair_visible());
     app.set_repair_visible(false);
     assert!(!app.get_repair_visible());
+}
