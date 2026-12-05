@@ -279,6 +279,11 @@ component NewItemDialog inherits Rectangle {
         "must"
     }
 
+    // Create and Enter in the title field share this one condition
+    pure function can-create() -> bool {
+        new-title != ""
+    }
+
     callback confirm();
     callback cancel();
 
@@ -312,6 +317,9 @@ component NewItemDialog inherits Rectangle {
             LineEdit {
                 placeholder-text: "Title";
                 text <=> new-title;
+                accepted => {
+                    if can-create() { confirm(); }
+                }
             }
 
             ComboBox {
@@ -336,7 +344,7 @@ component NewItemDialog inherits Rectangle {
                 AppButton {
                     label: "Create";
                     primary: true;
-                    enabled: new-title != "";
+                    enabled: can-create();
                     clicked => { confirm(); }
                 }
             }

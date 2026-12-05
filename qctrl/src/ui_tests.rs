@@ -1,4 +1,5 @@
-//! Drag tests for the milestones view (SB-012), run against Slint's testing
+//! Drag tests for the milestones view (SB-012) and the Enter key in the New
+//! Backlog Item dialog (SB-034), run against Slint's testing
 //! backend with a fake window and fake pointer events.
 //!
 //! They live in one test function because the testing backend can only be
@@ -146,6 +147,7 @@ fn dragging_in_the_milestones_view() {
     board_switch(&app);
     board_drops(&app);
     board_autoscroll(&app);
+    new_item_enter(&app);
 }
 
 fn board_ticket(id: &str, status: &str, milestone: Option<&str>) -> crate::ticket::Ticket {
@@ -545,4 +547,60 @@ fn board_autoscroll(app: &AppWindow) {
     assert_eq!(drops.len(), 1, "one drop after source-column scroll");
     assert_eq!(drops[0].0, "C0-00");
     assert_eq!(drops[0].2, "OPEN");
+}
+
+/// Enter in the title field of the New Backlog Item dialog does what Create does.
+fn new_item_enter(app: &AppWindow) {
+    let win = app.window();
+    app.set_view(0);
+    app.set_dialog_title("".into());
+    app.set_dialog_priority_index(1);
+    app.set_dialog_visible(true);
+
+    let confirmed: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = confirmed.clone();
+    app.on_new_item_confirmed(move |title, priority| sink.borrow_mut().push((title.to_string(), priority.to_string())));
+
+    // Focus the title field the way a user does: click into it.
+    let title_field = i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "LineEdit")
+        .find(|e| e.accessible_placeholder_text().as_deref() == Some("Title"))
+        .expect("the dialog has a title field");
+    let (p, z) = (title_field.absolute_position(), title_field.size());
+    let centre = at(p.x + z.width / 2.0, p.y + z.height / 2.0);
+    win.dispatch_event(WindowEvent::PointerMoved { position: centre });
+    win.dispatch_event(WindowEvent::PointerPressed { position: centre, button: PointerEventButton::Left });
+    win.dispatch_event(WindowEvent::PointerReleased { position: centre, button: PointerEventButton::Left });
+
+    let press_enter = || {
+        win.dispatch_event(WindowEvent::KeyPressed { text: slint::platform::Key::Return.into() });
+        win.dispatch_event(WindowEvent::KeyReleased { text: slint::platform::Key::Return.into() });
+    };
+
+    // An empty title: Create is disabled, so Enter does nothing.
+    press_enter();
+    assert!(confirmed.borrow().is_empty(), "Enter with an empty title: {:?}", confirmed.borrow());
+    assert!(app.get_dialog_visible(), "the dialog stays open");
+
+    // A title: Enter confirms once, with the title and the chosen priority.
+    app.set_dialog_title("Fix the thing".into());
+    press_enter();
+    assert_eq!(confirmed.borrow().as_slice(), &[("Fix the thing".to_string(), "should".to_string())]);
+
+    // Clicking Create still confirms (the app closes the dialog on success).
+    let create = i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "AppButton")
+        .find(|e| e.accessible_label().as_deref() == Some("Create"))
+        .or_else(|| {
+            i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "AppButton")
+                .filter(|e| e.absolute_position().y > p.y)
+                .max_by(|a, b| a.absolute_position().x.total_cmp(&b.absolute_position().x))
+        })
+        .expect("the dialog has a Create button");
+    let (cp, cz) = (create.absolute_position(), create.size());
+    let c = at(cp.x + cz.width / 2.0, cp.y + cz.height / 2.0);
+    win.dispatch_event(WindowEvent::PointerMoved { position: c });
+    win.dispatch_event(WindowEvent::PointerPressed { position: c, button: PointerEventButton::Left });
+    win.dispatch_event(WindowEvent::PointerReleased { position: c, button: PointerEventButton::Left });
+    assert_eq!(confirmed.borrow().len(), 2, "Create click confirms: {:?}", confirmed.borrow());
+
+    app.set_dialog_visible(false);
 }
