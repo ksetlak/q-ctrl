@@ -32,13 +32,13 @@ Rules:
 1. **The list is the order.** The first entry is the earliest milestone. `closed: true` marks a closed milestone, and a missing `closed` means open.
 2. **Tickets decide which milestones exist.** A milestone that tickets name but the file doesn't list comes after the listed ones, in natural order (digits compared as numbers, so `M2` before `M10`). A name in the file that no ticket uses still gets a column.
 3. **A missing file means nothing is closed** and the order is the natural order. Q-CTRL creates the file the first time a milestone is closed or reopened, and then writes every named milestone in its current order.
-4. **A file that can't be parsed is treated as missing.** It is reported once in the debug log, and it is replaced the next time a milestone is closed or reopened.
+4. **A file that can't be parsed is treated as missing, and is never thrown away.** It is reported once in the debug log. The next time a milestone is closed or reopened, the broken file is first moved to `backlog/milestones_backup.yaml`, or to `milestones_backup_1.yaml`, `milestones_backup_2.yaml` and so on if that name is taken, and then the new file is written. If the backup can't be made, nothing is written. Q-CTRL never deletes or overwrites a backup. A file that is empty or only white space counts as missing, not as broken, and gets no backup.
 5. **Names are trimmed.** An entry with an empty name, or a name already listed, is ignored.
 6. **Names are always written in double quotes**, so `1.0` stays text and doesn't become a number.
 7. **The file is written through a temporary file and a rename**, so an interrupted write never leaves half a file.
 8. **Closing is allowed only when no ticket in the milestone is left to do** (every ticket DONE or CANCELED, or none at all), and Q-CTRL checks this again when the person confirms. Closing and reopening change only this file, never a ticket.
 9. **The current milestone is the first one that isn't closed.** It doesn't matter whether anything is left to do in it.
-10. **Moving a ticket changes only its `milestone` line.** Only a ticket that is not done can move, and only to a milestone that isn't closed. Q-CTRL checks both again at the moment of the drop.
+10. **Moving a ticket changes only its `milestone` line.** Only a ticket that is not done can move, and only to a milestone that isn't closed. Q-CTRL checks both again at the moment of the drop. Dropping a ticket on the milestone it is already in changes nothing.
 
 ## Alternatives Considered
 
@@ -62,19 +62,21 @@ Rules:
 
 - This adds a file to the backlog layout that Scaffold doesn't know about. Q-CTRL creates it on first use, but Scaffold's documentation doesn't mention it yet.
 - The file and the tickets can disagree: a ticket may name a milestone that isn't listed, or a ticket in a closed milestone may be set back to OPEN by hand. Both are handled (rules 2 and 8), and SB-042 adds a warning for the second.
-- A file replaced after a parse failure loses whatever the broken file held.
+- A broken file leaves backup files next to it (rule 4). Nothing cleans them up, so a person deletes them when they no longer need them.
 - Milestones are only created by naming them in a ticket, and only reordered by editing the file, until SB-043 adds that to the app.
 - `backlog/milestones.yaml` is outside `backlog/items/`, so the file watcher (SB-028, ADR-0003) needs one more watch.
 
 ### Mitigations
 
-- Every rule about a missing, empty or unknown name has a unit test.
+- Every rule about a missing, empty or unknown name has a unit test, and so do the backup names (first, numbered, and a taken name being skipped).
 - SB-028 covers the watcher for this file, and SB-043 covers editing milestones in the app.
 
 ## Open Questions
 
-- Should Scaffold's template document `backlog/milestones.yaml` and its format, so that other tools and agents know it exists? Not needed for Q-CTRL 1.0.
-- ADR-0003, decision 1, says the watcher covers `backlog/items/`. It needs a line for this file when SB-028 is built.
+None. Two were settled by the operator on 2026-12-05:
+
+- **Scaffold's template will not document `backlog/milestones.yaml`.** Q-CTRL creates the file on first use, and nothing is planned for the template.
+- **ADR-0003, decision 1, gets a line for this file when SB-028 is built.** Decision 1 says the watcher covers `backlog/items/`. SB-028 has an acceptance criterion that reminds whoever builds it to make that update.
 
 ## Related Decisions
 
@@ -90,3 +92,4 @@ Rules:
 | Date | Author | Change | Version |
 |------|--------|--------|---------|
 | 2026-12-05 | Krzysiek (draft prepared with AI assistance) | Initial draft | 1.0 |
+| 2026-12-05 | Krzysiek (prepared with AI assistance) | A broken file is kept as a backup before it is replaced (rule 4, instead of losing its content). Both open questions settled. | 1.1 |

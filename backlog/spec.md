@@ -46,11 +46,13 @@ Items in `backlog/archive/` shown in a separate view, not part of the main Kanba
 
 A ticket's `milestone` field names its milestone. A second view, Milestones, shows one column per milestone in a fixed order, and the board header shows the progress of the current milestone. Decision: [ADR-0005](../docs/adrs/0005-milestone-order-and-state.md).
 
-- **Order and state** live in `backlog/milestones.yaml`: a list of names in order, each with an optional `closed: true`. A milestone that tickets use but the file doesn't list follows the listed ones in natural order. A missing or unparseable file means nothing is closed.
+- **Order and state** live in `backlog/milestones.yaml`: a list of names in order, each with an optional `closed: true`. A milestone that tickets use but the file doesn't list follows the listed ones in natural order. A missing or unparseable file means nothing is closed. When something is closed or reopened and the file on disk is unparseable, it is first moved to `milestones_backup.yaml` (or `_1`, `_2`, and so on) so nothing is lost.
 - **Done** is status `DONE`. **Canceled** tickets are left out of the view. **Not done** is every other status.
 - **Move:** only a not-done ticket can be dragged to another milestone, and only to one that isn't closed. The move rewrites the ticket's `milestone` line and nothing else. The "No milestone" column (tickets with no milestone) accepts no drops.
 - **Close:** allowed when no ticket in the milestone is not done (after confirmation). **Reopen** needs no confirmation. Closing and reopening change only `milestones.yaml`.
 - **Current milestone:** the first milestone in order that isn't closed. Its progress is the number of done tickets out of done plus not done.
+- **Board switch:** the board header has a switch, "Current milestone" or "All tasks". It starts on "Current milestone", which shows only that milestone's tickets (tickets without a milestone are hidden). With no current milestone the board shows all tasks. The choice isn't saved between launches. A ticket created on the board in "Current milestone" mode gets the current milestone.
+- **Board drops:** a card dropped on the board must land inside a column. A drop in a gap, outside the columns or outside the window changes nothing.
 
 ### Filesystem
 

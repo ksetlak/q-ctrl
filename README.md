@@ -79,6 +79,8 @@ The **Milestones** button in the header switches from the board to a view with o
 - Drag a not-done card to another milestone to change its `milestone` line. Done cards can't be dragged, and nothing can be dropped on a closed milestone or on the "No milestone" column.
 - **Close milestone** is available when nothing in the milestone is left to do, and asks for confirmation. **Reopen** brings a closed milestone back at once.
 - The board header shows the **current milestone**, the first one in order that isn't closed, with its progress. Click it to open the Milestones view.
+- The board has a switch, **Current milestone** or **All tasks**. It starts on "Current milestone", which shows only that milestone's tickets and hides tickets without a milestone. If there is no current milestone, the board shows everything. A ticket you create on the board while "Current milestone" is on gets the current milestone. The switch isn't remembered between launches.
+- On the board, a card must be dropped inside a column. Dropping it in a gap, or outside the columns or the window, does nothing.
 
 The order of the milestones and which ones are closed are stored in `backlog/milestones.yaml`, a list of names in order, each with an optional `closed: true`:
 
@@ -89,7 +91,7 @@ milestones:
   - name: "v1.0"
 ```
 
-Edit it by hand to reorder the milestones. A milestone that tickets use but the file doesn't list comes after the listed ones, in natural order (`M2` before `M10`). Without the file, no milestone is closed. Q-CTRL creates the file the first time you close or reopen a milestone. See [ADR-0005](docs/adrs/0005-milestone-order-and-state.md).
+Edit it by hand to reorder the milestones. A milestone that tickets use but the file doesn't list comes after the listed ones, in natural order (`M2` before `M10`). Without the file, no milestone is closed. Q-CTRL creates the file the first time you close or reopen a milestone. If the file is broken, Q-CTRL ignores it, and when you close or reopen a milestone it first saves the broken file as `milestones_backup.yaml` (or `milestones_backup_1.yaml`, `_2`, and so on) before writing a new one. See [ADR-0005](docs/adrs/0005-milestone-order-and-state.md).
 
 ### Supported platforms
 
