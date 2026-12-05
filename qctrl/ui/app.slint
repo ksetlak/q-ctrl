@@ -821,6 +821,10 @@ export component FolderMessageWindow inherits Window {
 
 export component AppWindow inherits Window {
     title: "Q-CTRL";
+    // Preferred open width fits all 7 kanban columns (7×220 + spacing/padding)
+    // plus outer chrome and a vertical scrollbar gutter (SB-013).
+    preferred-width: 1680px;
+    preferred-height: 800px;
     min-width: 1200px;
     min-height: 768px;
     background: Palette.background;

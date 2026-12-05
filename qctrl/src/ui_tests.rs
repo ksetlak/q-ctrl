@@ -50,7 +50,8 @@ fn at(x: f32, y: f32) -> slint::LogicalPosition {
 fn dragging_in_the_milestones_view() {
     i_slint_backend_testing::init_integration_test_with_mock_time();
     let app = AppWindow::new().unwrap();
-    app.window().set_size(slint::LogicalSize::new(1400.0, 800.0));
+    // Match AppWindow preferred size so all 7 board columns are in view (SB-013).
+    app.window().set_size(slint::LogicalSize::new(1680.0, 800.0));
     app.set_view(1);
     app.show().unwrap();
     let win = app.window();
@@ -243,14 +244,14 @@ fn board_drops(app: &AppWindow) {
             .collect();
     cards.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let note = format!("window {:?}, columns {:?}, cards {:?}", win.size(), cols, cards);
-    // The seventh column (DONE) starts at x=1400, outside the window, so it is not listed.
-    assert!(cols.len() >= 6, "at least six columns are in the window: {note}");
+    // At the preferred open width all seven columns (OPEN…DONE) are visible.
+    assert_eq!(cols.len(), 7, "all seven board columns are in the window: {note}");
     assert_eq!(cards.len(), 3, "three cards: {note}");
     let centre_x = |c: (f32, f32, f32, f32)| c.0 + c.2 / 2.0;
     let (press_x, press_y) = (centre_x(cards[0]), cards[0].1 + cards[0].3 / 2.0);
     let drop_y = cards[0].1 + 20.0;
     let win_w = win.size().width as f32;
-    assert!(centre_x(cols[1]) < win_w, "the second column is visible: {note}");
+    assert!(centre_x(cols[6]) < win_w, "the DONE column is visible: {note}");
 
     // (label, release x, release y, expected column under the cursor, expected status)
     let drops: [(&str, f32, f32, &str, Option<&str>); 6] = [
