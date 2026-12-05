@@ -54,8 +54,8 @@ Builds for all three platforms are automated via GitHub Actions on `git tag` pus
 
 ## Open Questions
 
-- **Resolved:** the project root is now the working directory Q-CTRL is started from (`project_root()` in `main.rs`), not the folder the binary sits in. Outside a folder with `backlog/items/`, it prints a message and exits.
-- **Still open:** a folder-picker fallback for when Q-CTRL is launched outside a project, for example double-clicked from Finder. Until it exists, Finder launches exit with the message above. A separate ADR or backlog item should capture this.
+- **Resolved:** the project root is the working directory Q-CTRL is started from (`working_dir()` and `resolve_root()` in `qctrl/src/root.rs`), not the folder the binary sits in.
+- **Resolved:** the folder-picker fallback for when Q-CTRL is launched outside a project, for example double-clicked from Finder. Q-CTRL now opens a native folder dialog before any window appears. See ADR-0004.
 
 ## Related Decisions
 
@@ -70,3 +70,4 @@ Builds for all three platforms are automated via GitHub Actions on `git tag` pus
 | 2026-08-25 | Krzysiek | Initial draft | 1.0 |
 | 2026-11-27 | Krzysiek | Corrected the macOS first-run workaround: right-click → Open does not work for a downloaded bare binary, so the `xattr` command replaces it. The decision itself is unchanged. | 1.1 |
 | 2026-11-28 | Krzysiek | The Windows file is now named `qctrl.exe`, with no platform suffix, so it needs no renaming. The decision itself is unchanged. | 1.2 |
+| 2026-12-05 | Krzysiek | Open Questions: the folder picker is resolved by ADR-0004, and the project root now points to `working_dir()` and `resolve_root()` in `qctrl/src/root.rs`. The decision itself is unchanged. | 1.3 |

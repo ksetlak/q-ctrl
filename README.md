@@ -62,7 +62,18 @@ cd my-project
 qctrl
 ```
 
-Q-CTRL uses the folder you start it from as the project root. If that folder has no `backlog/items/`, it prints a message and exits. A copy of the binary placed at the project root also works, as long as you start it from there (`./qctrl`).
+Q-CTRL uses the folder you start it from as the project root, if that folder has `backlog/items/`. A subfolder of a project doesn't count. Started anywhere else (for example by double-clicking the binary), it opens a folder dialog before any window appears, and uses the folder you choose.
+
+- If the chosen folder has no `backlog/items/`, a small window says so and offers **Choose another folder** or **Quit**.
+- If you cancel the dialog, or it can't be shown, Q-CTRL prints `qctrl: no folder chosen, exiting.` and exits with status 0.
+
+Paths always resolve against the project root, never against where the binary sits. A copy of the binary at the project root also works. See [ADR-0004](docs/adrs/0004-folder-picker-and-supported-platforms.md) for the reasoning.
+
+### Supported platforms
+
+- **Linux:** GNOME, KDE Plasma, and desktops built on them, on glibc 2.35 or newer, with `fontconfig` installed. Only GNOME has been run so far. KDE is expected to work.
+- **macOS:** the versions each release is tested on.
+- **Everything else** (minimal window managers, containers, very old distributions) is best-effort, with no tests or workarounds.
 
 ---
 
