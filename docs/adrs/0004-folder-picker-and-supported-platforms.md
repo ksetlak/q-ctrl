@@ -35,7 +35,7 @@ The question forced a second one into the open: what does "no runtime dependenci
 1. **The board never depends on the picker.** Started inside a project, Q-CTRL shows the board and the picker code is not involved. The picker runs only when there is no project in the starting folder, and always before any window opens.
 2. **Linux fallback chain.** Portal dialog, then `zenity` if the portal is unreachable, then nothing. When nothing is chosen, whether by cancel or by failure, Q-CTRL exits with status 0 and prints one informational line on stderr. `rfd` can't tell the two cases apart, so neither can Q-CTRL.
 3. **macOS** uses the native dialog through the same crate. No `.app` wrapper is added (ADR-0002 stands).
-4. **A folder that isn't a project** gets a message view inside the app (a Slint view), and quitting from it exits cleanly.
+4. **A folder that isn't a project** gets a message view inside the app (a Slint view), and quitting from it exits cleanly. "Choose another folder" opens the native dialog again after that view's event loop has ended. If a manual check on macOS or Linux shows that second dialog or the board window misbehaving, the view is replaced by a native two-button message box from `rfd` (same buttons, same exit codes). That fallback is approved in advance and is built only if the check fails.
 5. **Supported range.** The first two lines are what the release notes and README state:
    - **Linux:** GNOME, KDE Plasma, and desktops built on them, on glibc 2.35 or newer, with `fontconfig` installed. Fontconfig is part of every GNOME and KDE desktop. Only GNOME was run. KDE is expected to work and has not been run, which the operator accepted for v0.2.
    - **macOS:** the versions the release is tested on.
@@ -97,3 +97,4 @@ The exact `rfd` feature list is set in the implementation (SB-024, slice 3) and 
 | 2026-12-05 | Krzysiek (draft prepared with AI assistance) | Check 2 passed: the Linux CI build with `rfd` needs no new system package and no new required library. Moved from prediction to verified, and closed the open question | 1.1 |
 | 2026-12-05 | Krzysiek (draft prepared with AI assistance) | Closed the remaining open questions: KDE is expected to work and not run, accepted for v0.2. A CI guard on the Linux required-library list is decided (Decision 7) | 1.2 |
 | 2026-12-05 | Krzysiek | Accepted by the operator | 1.3 |
+| 2026-12-05 | Krzysiek | Decision 4: approved in advance a native two-button message box as the fallback if the retry path fails a manual check | 1.4 |
