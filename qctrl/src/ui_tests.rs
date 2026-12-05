@@ -145,6 +145,7 @@ fn dragging_in_the_milestones_view() {
 
     board_switch(&app);
     board_drops(&app);
+    board_autoscroll(&app);
 }
 
 fn board_ticket(id: &str, status: &str, milestone: Option<&str>) -> crate::ticket::Ticket {
@@ -276,4 +277,272 @@ fn board_drops(app: &AppWindow) {
             None => assert!(got.is_empty(), "{label}: nothing changes, got {got:?}: {note}"),
         }
     }
+}
+
+/// While a card is dragged, holding the cursor near the top or bottom of a column
+/// scrolls that column's card list (SB-033).
+fn board_autoscroll(app: &AppWindow) {
+    use i_slint_backend_testing::{mock_elapsed_time, ElementHandle};
+    use std::time::Duration;
+
+    let win = app.window();
+    // All seven columns must be inside the window.
+    win.set_size(slint::LogicalSize::new(1800.0, 800.0));
+    app.set_view(0);
+    app.set_board_all(true);
+    let statuses = ["OPEN", "READY", "ON-HOLD", "IN_PROGRESS", "AWAITING_OPERATOR", "CANCELED", "DONE"];
+    let mut tickets = Vec::new();
+    for (k, status) in statuses.iter().enumerate() {
+        // Column 6 (DONE) holds one card only: a list that fits must not move.
+        let n = if k == 6 { 1 } else { 15 };
+        for i in 0..n {
+            tickets.push(board_ticket(&format!("C{k}-{i:02}"), status, Some("M1")));
+        }
+    }
+    populate_board(app, &tickets, std::path::Path::new("/nonexistent/milestones.yaml"));
+
+    let reorders: Rc<RefCell<Vec<(String, String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = reorders.clone();
+    app.on_reorder_ticket(move |id, after, status| sink.borrow_mut().push((id.to_string(), after.to_string(), status.to_string())));
+    let weak = app.as_weak();
+    let all = tickets.clone();
+    app.on_drag_started_rust(move |id| {
+        if let Some(t) = all.iter().find(|t| t.frontmatter.id == id.as_str()) {
+            weak.unwrap().set_drag_ghost_ticket(to_ticket_data(t));
+        }
+    });
+
+    let cols: Rc<RefCell<Vec<(f32, f32, f32, f32)>>> = Rc::new(RefCell::new({
+        let mut v: Vec<(f32, f32, f32, f32)> = ElementHandle::find_by_element_type_name(app, "KanbanColumn")
+            .map(|e| {
+                let (p, z) = (e.absolute_position(), e.size());
+                (p.x, p.y, z.width, z.height)
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
+    }));
+    assert_eq!(cols.borrow().len(), 7, "seven columns: {:?}", cols.borrow());
+    let refresh_cols = || {
+        let mut v: Vec<(f32, f32, f32, f32)> = ElementHandle::find_by_element_type_name(app, "KanbanColumn")
+            .map(|e| {
+                let (p, z) = (e.absolute_position(), e.size());
+                (p.x, p.y, z.width, z.height)
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        *cols.borrow_mut() = v;
+    };
+    // y of every card of column k that the testing backend lists (cards far outside
+    // the visible list are not listed), top to bottom.
+    let card_ys = |k: usize| -> Vec<f32> {
+        let cols = cols.borrow();
+        let mut ys: Vec<f32> = ElementHandle::find_by_element_type_name(app, "TicketCard")
+            .map(|e| (e.absolute_position(), e.size()))
+            .filter(|(p, z)| p.x + z.width / 2.0 > cols[k].0 && p.x + z.width / 2.0 < cols[k].0 + cols[k].2)
+            .map(|(p, _)| p.y)
+            .collect();
+        ys.sort_by(|a, b| a.total_cmp(b));
+        ys
+    };
+    // Advance the mock clock one 16ms tick at a time and return how far (px, negative =
+    // scrolled down) the first listed card of column k moved. The first listed card
+    // changes when one scrolls out of the list, so every step is read modulo a slot.
+    let advance = |k: usize, n: u32| -> f32 {
+        let mut total = 0.0;
+        let mut prev = card_ys(k)[0];
+        for _ in 0..n {
+            mock_elapsed_time(Duration::from_millis(16));
+            let cur = card_ys(k)[0];
+            let mut d = cur - prev;
+            while d > 47.0 { d -= 94.0; }
+            while d < -47.0 { d += 94.0; }
+            total += d;
+            prev = cur;
+        }
+        total
+    };
+    let centre_x = |k: usize| {
+        let cols = cols.borrow();
+        cols[k].0 + cols[k].2 / 2.0
+    };
+    let col_bottom_y = |k: usize| {
+        let cols = cols.borrow();
+        cols[k].1 + cols[k].3 - 12.0
+    };
+    let col_top_y = |k: usize| cols.borrow()[k].1 + 12.0;
+    let col_mid_y = |k: usize| {
+        let cols = cols.borrow();
+        cols[k].1 + cols[k].3 / 2.0
+    };
+    // Plain clock ticks, for the long scrolls that are not measured step by step.
+    let tick = |n: u32| {
+        for _ in 0..n {
+            mock_elapsed_time(Duration::from_millis(16));
+        }
+    };
+    let start: Vec<Vec<f32>> = (0..7).map(card_ys).collect();
+    assert!(start[0].len() >= 6, "the first column lists several cards: {:?} {start:?}", cols.borrow());
+    assert_eq!(start[6].len(), 1);
+    let cards_top = |k: usize| cols.borrow()[k].1 + 38.0; // where slot 0 starts
+
+    for k in 0..7 {
+        // The card is picked up in the neighbouring column, so the scrolled column is not the source.
+        let src = (k + 1) % 7;
+        let (press_x, press_y) = (centre_x(src), start[src][0] + 30.0);
+        let (x, bottom_y, top_y) = (centre_x(k), col_bottom_y(k), col_top_y(k));
+        let mid = (x, col_mid_y(k));
+        let note = format!("column {k}: columns {:?}", cols.borrow());
+        let before = reorders.borrow().len();
+        let press = || {
+            win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
+            win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+        };
+
+        press();
+        assert_eq!(app.get_drag_id().to_string(), format!("C{src}-00"), "picked up: {note}");
+
+        // Nothing scrolls with the cursor in the middle of the list, however long it is held.
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(mid.0, mid.1) });
+        assert_eq!(advance(k, 5), 0.0, "middle of the list: no scroll: {note}");
+
+        // Bottom edge: scrolls down continuously (10px per 16ms tick), and only this column.
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, bottom_y) });
+        assert!(!app.get_drag_hover_col().is_empty(), "hovering a column: {note}");
+        let first = advance(k, 5);
+        let second = advance(k, 5);
+        if k == 6 {
+            assert_eq!((first, second), (0.0, 0.0), "a list that fits does not move: {note}");
+        } else {
+            assert!((first + 50.0).abs() < 12.0 && (second + 50.0).abs() < 12.0, "scrolls steadily down: {first} {second}: {note}");
+        }
+        for other in (0..7).filter(|o| *o != k) {
+            assert_eq!(card_ys(other), start[other], "column {other} does not scroll: {note}");
+        }
+
+        // The drop lands where the cursor is (the slot the indicator shows), and scrolling stops with the drop.
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, bottom_y) });
+        win.dispatch_event(WindowEvent::PointerReleased { position: at(x, bottom_y), button: PointerEventButton::Left });
+        let drops: Vec<(String, String, String)> = reorders.borrow()[before..].to_vec();
+        assert_eq!(drops.len(), 1, "one drop: {note}");
+        assert_eq!(drops[0].0, format!("C{src}-00"), "dropped card: {note}");
+        let slot = if drops[0].1.is_empty() { 0 } else { drops[0].1.rsplit('-').next().unwrap().parse::<i32>().unwrap() + 1 };
+        let expected = if k == 6 { 1 } else { ((bottom_y - cards_top(k) - (first + second)) / 94.0).floor() as i32 };
+        assert!((slot - expected).abs() <= 1, "dropped in slot {slot}, expected about {expected}: {note}");
+        let stopped = card_ys(k);
+        assert_eq!(advance(k, 5), 0.0, "nothing scrolls after the drop: {note}");
+        assert_eq!(card_ys(k), stopped);
+        if k == 6 {
+            continue;
+        }
+
+        // Top edge: scrolls back up, and stops at the start of the list.
+        press();
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, top_y) });
+        let up = advance(k, 5);
+        assert!((up - 50.0).abs() < 12.0, "scrolls steadily up: {up}: {note}");
+        tick(100);
+        // (The drop indicator at the top of the list pushes the cards down by up to 9px.)
+        assert!((card_ys(k)[0] - start[k][0]).abs() < 12.0, "stops at the start of the list: {:?}: {note}", card_ys(k));
+        // Down to the end: stops at the end of the list.
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, bottom_y) });
+        tick(200);
+        let end = card_ys(k);
+        assert_eq!(advance(k, 5), 0.0, "stops at the end of the list: {note}");
+        assert_eq!(card_ys(k), end);
+        assert!(end.last().unwrap() + 88.0 <= cols.borrow()[k].1 + cols.borrow()[k].3, "last card is fully visible at the end: {note}");
+        // Leaving the zone stops it too.
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, top_y + 200.0) });
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(mid.0, mid.1) });
+        assert_eq!(advance(k, 5), 0.0, "no scroll outside the zones: {note}");
+        win.dispatch_event(WindowEvent::PointerReleased { position: at(mid.0, mid.1), button: PointerEventButton::Left });
+        // Scroll back to the start for the next round.
+        press();
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, top_y) });
+        tick(200);
+        win.dispatch_event(WindowEvent::PointerReleased { position: at(x, top_y), button: PointerEventButton::Left });
+        assert_eq!(card_ys(k)[0], start[k][0], "back at the start: {note}");
+    }
+
+    // AC6: edge auto-scroll still works when the board itself is scrolled horizontally.
+    // Narrow the window so the board overflows, then set a non-zero board-scroll-x.
+    // The testing backend only lists on-screen columns, so match them back to status
+    // indices via the pre-scroll geometry.
+    let orig_cols = cols.borrow().clone();
+    win.set_size(slint::LogicalSize::new(900.0, 800.0));
+    app.set_board_scroll_x(-500.0);
+    let scroll_x = app.get_board_scroll_x();
+    assert!(scroll_x < -1.0, "board scrolled horizontally: {scroll_x}");
+    refresh_cols();
+    assert!(cols.borrow().len() >= 2, "visible columns after horizontal scroll: {:?}", cols.borrow());
+    let status_of = |geom_i: usize| -> usize {
+        let (vx, _, _, _) = cols.borrow()[geom_i];
+        orig_cols
+            .iter()
+            .enumerate()
+            .map(|(i, (ox, _, _, _))| (i, (ox + scroll_x - vx).abs()))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+            .unwrap()
+    };
+    // Two distinct tall (non-DONE) columns that are on screen.
+    let mut visible_tall: Vec<(usize, usize)> = (0..cols.borrow().len())
+        .map(|g| (g, status_of(g)))
+        .filter(|(_, s)| *s < 6)
+        .collect();
+    visible_tall.sort_by_key(|(_, s)| *s);
+    visible_tall.dedup_by_key(|(_, s)| *s);
+    assert!(visible_tall.len() >= 2, "need two tall columns on screen: {visible_tall:?}");
+    let (g_k, k) = visible_tall[0];
+    let (g_src, src) = visible_tall[1];
+    let ys_k = card_ys(g_k);
+    let ys_src = card_ys(g_src);
+    assert!(ys_k.len() >= 2 && ys_src.len() >= 1, "cards listed after horizontal scroll: k={k} src={src}");
+    let (press_x, press_y) = (centre_x(g_src), ys_src[0] + 30.0);
+    let (x, bottom_y) = (centre_x(g_k), col_bottom_y(g_k));
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
+    win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+    assert_eq!(app.get_drag_id().to_string(), format!("C{src}-00"), "picked up under horizontal scroll");
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(x, bottom_y) });
+    let scrolled = advance(g_k, 5);
+    assert!((scrolled + 50.0).abs() < 12.0, "edge scroll with board-scroll-x: {scrolled}");
+    win.dispatch_event(WindowEvent::PointerReleased { position: at(x, bottom_y), button: PointerEventButton::Left });
+    // Reset board scroll and window for the source-column case.
+    app.set_board_scroll_x(0.0);
+    win.set_size(slint::LogicalSize::new(1800.0, 800.0));
+    refresh_cols();
+    assert_eq!(cols.borrow().len(), 7, "all columns back: {:?}", cols.borrow());
+
+    // Same-column / source-column: press in column k, hold its bottom zone until the
+    // grabbed card would leave the clipped viewport, then drop — scroll and drop still work.
+    let k = 0usize;
+    // Return the source column to the top first.
+    {
+        let (x, top_y) = (centre_x(k), col_top_y(k));
+        let ys = card_ys(k);
+        let (press_x, press_y) = (centre_x(k), ys[0] + 30.0);
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
+        win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, top_y) });
+        tick(200);
+        win.dispatch_event(WindowEvent::PointerReleased { position: at(x, top_y), button: PointerEventButton::Left });
+    }
+    let before = reorders.borrow().len();
+    let ys = card_ys(k);
+    let (press_x, press_y) = (centre_x(k), ys[0] + 30.0);
+    let (x, bottom_y) = (centre_x(k), col_bottom_y(k));
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(press_x, press_y) });
+    win.dispatch_event(WindowEvent::PointerPressed { position: at(press_x, press_y), button: PointerEventButton::Left });
+    assert_eq!(app.get_drag_id().to_string(), "C0-00", "source-column pick-up");
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(x, bottom_y) });
+    // Enough ticks that the grabbed card scrolls out of the visible list.
+    let moved = advance(k, 20);
+    assert!(moved < -150.0, "source column scrolls while holding its own card: {moved}");
+    assert_eq!(app.get_drag_id().to_string(), "C0-00", "grab held after source card leaves view");
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(x, bottom_y) });
+    win.dispatch_event(WindowEvent::PointerReleased { position: at(x, bottom_y), button: PointerEventButton::Left });
+    let drops: Vec<(String, String, String)> = reorders.borrow()[before..].to_vec();
+    assert_eq!(drops.len(), 1, "one drop after source-column scroll");
+    assert_eq!(drops[0].0, "C0-00");
+    assert_eq!(drops[0].2, "OPEN");
 }
