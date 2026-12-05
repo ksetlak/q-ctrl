@@ -3,6 +3,16 @@ use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct TicketReferences {
+    #[serde(default)]
+    pub adrs: Vec<String>,
+    #[serde(default)]
+    pub prds: Vec<String>,
+    #[serde(default)]
+    pub docs: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct TicketFrontmatter {
     pub id: String,
@@ -15,6 +25,10 @@ pub struct TicketFrontmatter {
     pub order: Option<f64>,
     #[serde(default)]
     pub milestone: Option<String>,
+    #[serde(default)]
+    pub dependencies: Vec<String>,
+    #[serde(default)]
+    pub references: TicketReferences,
 }
 
 #[derive(Debug, Clone)]
@@ -158,8 +172,8 @@ fn plain_text(raw: &str) -> String {
 /// Read what can be read from frontmatter that is not valid YAML: the `id`,
 /// `status`, `title` and `priority` lines as plain text (the title is
 /// everything after `title:`, trimmed, so a leading quotation mark shows up),
-/// plus `type`, `milestone` and `order` when they can be read. Returns None
-/// when `id` or `status` cannot be read, or the status has no column.
+/// plus `type`, `milestone`, `order`, and list fields when they can be read.
+/// Returns None when `id` or `status` cannot be read, or the status has no column.
 fn fallback_frontmatter(yaml: &str) -> Option<TicketFrontmatter> {
     let id = plain_text(&raw_value(yaml, "id")?).trim().to_string();
     let status = plain_text(&raw_value(yaml, "status")?).trim().to_string();
@@ -173,7 +187,31 @@ fn fallback_frontmatter(yaml: &str) -> Option<TicketFrontmatter> {
         .map(|v| plain_text(&v).trim().to_string())
         .filter(|m| !m.is_empty());
     let order = raw_value(yaml, "order").and_then(|v| plain_text(&v).trim().parse::<f64>().ok());
-    Some(TicketFrontmatter { id, title, status, priority, ticket_type, order, milestone })
+    let lines: Vec<String> = yaml.lines().map(|l| l.to_string()).collect();
+    let dependencies = current_top_level_list(&lines, "dependencies")
+        .map(|(_, _, _, list)| list)
+        .unwrap_or_default();
+    let mut references = TicketReferences::default();
+    if let Some((_, _, _, adrs)) = current_nested_list(&lines, "adrs") {
+        references.adrs = adrs;
+    }
+    if let Some((_, _, _, prds)) = current_nested_list(&lines, "prds") {
+        references.prds = prds;
+    }
+    if let Some((_, _, _, docs)) = current_nested_list(&lines, "docs") {
+        references.docs = docs;
+    }
+    Some(TicketFrontmatter {
+        id,
+        title,
+        status,
+        priority,
+        ticket_type,
+        order,
+        milestone,
+        dependencies,
+        references,
+    })
 }
 
 /// Read one ticket file without logging anything. A file whose YAML cannot be
@@ -313,10 +351,10 @@ pub fn read_ticket_id_digits(answers_path: &Path) -> usize {
     }
 }
 
-/// Scan items/ and archive/ for tickets with this project key and return the next ID
-/// in that key's own sequence, zero-padded to `digits`. Tickets with other keys are
-/// ignored, so a new key starts at 1. IDs written with a different width still count,
-/// because only the number is compared.
+/// Scan items/, archive/, and private/ for tickets with this project key and
+/// return the next ID in that key's own sequence, zero-padded to `digits`.
+/// Tickets with other keys are ignored, so a new key starts at 1. IDs written
+/// with a different width still count, because only the number is compared.
 ///
 /// A number counts when either the ticket's `id` or its file name (`SB-034.md`)
 /// carries it, so a file that cannot be parsed still keeps its number taken.
@@ -338,15 +376,113 @@ pub fn next_ticket_id(project_key: &str, digits: usize, items_dir: &Path, archiv
             .unwrap_or(0)
     };
 
-    let max = max_in(items_dir).max(max_in(archive_dir));
+    let mut max = max_in(items_dir).max(max_in(archive_dir));
+    if let Some(private_dir) = items_dir.parent().map(|p| p.join("private")) {
+        if private_dir.is_dir() {
+            max = max.max(max_in(&private_dir));
+        }
+    }
     format!("{}-{:0width$}", project_key, max + 1, width = digits)
 }
 
-/// Text a person typed for a new ticket. It goes into the file through
-/// `yaml_scalar`, never straight.
+/// True when `id` is a single path segment safe to join under `items/` or `private/`.
+pub fn ticket_id_is_safe(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.contains('/')
+        && !id.contains('\\')
+        && !id.contains('\0')
+}
+
+/// Neutral title written into a tracked security stub.
+pub const SECURITY_STUB_TITLE: &str = "Confidential security ticket";
+
+/// Fixed stub body for a tracked security ticket (points at the private file).
+pub fn security_stub_body(id: &str) -> String {
+    format!(
+        "Details are in `backlog/private/{}.md`, which is not tracked by git.\nIf that file is missing in your copy of the repository, skip this ticket.\n",
+        id
+    )
+}
+
+/// Text a person typed for a new ticket. Scalars go through `yaml_scalar`;
+/// lists go through the same list writer edit uses.
 pub struct NewTicketText<'a> {
     pub title: &'a str,
+    pub status: &'a str,
     pub priority: &'a str,
+    pub ticket_type: &'a str,
+    pub milestone: &'a str,
+    pub dependencies: &'a [String],
+    pub ref_adrs: &'a [String],
+    pub ref_prds: &'a [String],
+    pub ref_docs: &'a [String],
+    pub body: &'a str,
+}
+
+/// Values taken from `_template.md` to seed the create dialog.
+#[derive(Debug, Clone)]
+pub struct TemplateSeed {
+    pub title: String,
+    pub status: String,
+    pub priority: String,
+    pub ticket_type: String,
+    pub milestone: String,
+    pub dependencies: Vec<String>,
+    pub ref_adrs: Vec<String>,
+    pub ref_prds: Vec<String>,
+    pub ref_docs: Vec<String>,
+    pub body: String,
+}
+
+/// Read `_template.md` into dialog seed values.
+pub fn load_template_seed(template_path: &Path) -> Result<TemplateSeed, String> {
+    let ticket = read_ticket(template_path).map_err(|u| format!("Cannot read template: {}", u.error))?;
+    Ok(TemplateSeed {
+        title: ticket.frontmatter.title,
+        status: ticket.frontmatter.status,
+        priority: ticket.frontmatter.priority,
+        ticket_type: ticket.frontmatter.ticket_type,
+        milestone: ticket.frontmatter.milestone.unwrap_or_default(),
+        dependencies: ticket.frontmatter.dependencies,
+        ref_adrs: ticket.frontmatter.references.adrs,
+        ref_prds: ticket.frontmatter.references.prds,
+        ref_docs: ticket.frontmatter.references.docs,
+        body: ticket.body,
+    })
+}
+
+/// Split a comma-separated dialog field into list items (trimmed, empty dropped).
+pub fn parse_comma_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// Join list items the way the dialog shows them.
+pub fn format_comma_list(items: &[String]) -> String {
+    items.join(", ")
+}
+
+/// True when `backlog/private/{id}.md` exists next to the items folder.
+pub fn private_ticket_exists(items_dir: &Path, id: &str) -> bool {
+    if !ticket_id_is_safe(id) {
+        return false;
+    }
+    items_dir
+        .parent()
+        .map(|backlog| backlog.join("private").join(format!("{}.md", id)).is_file())
+        .unwrap_or(false)
+}
+
+/// Dependency IDs from `deps` that are not among `known_ids`.
+pub fn unknown_dependency_ids(deps: &[String], known_ids: &[String]) -> Vec<String> {
+    deps.iter()
+        .filter(|id| !known_ids.iter().any(|k| k == *id))
+        .cloned()
+        .collect()
 }
 
 /// Create a new ticket file from the template, with id and status pre-filled.
@@ -359,14 +495,17 @@ pub fn create_ticket(
     create_ticket_with(id, items_dir, template_path, None)
 }
 
-/// Like `create_ticket`, and also sets the title and priority in the same
-/// write when given. Both go through `yaml_scalar`.
+/// Like `create_ticket`, and also writes every dialog field in the same write
+/// when given. Scalars go through `yaml_scalar`; lists through the list writer.
 pub fn create_ticket_with(
     id: &str,
     items_dir: &Path,
     template_path: &Path,
     text: Option<NewTicketText>,
 ) -> Result<std::path::PathBuf, String> {
+    if !ticket_id_is_safe(id) {
+        return Err(format!("Invalid ticket ID: {}", id));
+    }
     let template = fs::read_to_string(template_path)
         .map_err(|e| format!("Cannot read template: {}", e))?;
 
@@ -377,20 +516,32 @@ pub fn create_ticket_with(
     let mut content = template.replacen(&template_id, id, 1);
 
     if let Some(text) = text {
-        let (lines, body) = split_ticket(&content, template_path)?;
-        let lines: Vec<String> = lines
-            .into_iter()
-            .map(|line| {
-                if line.starts_with("title:") {
-                    scalar_line(&line, "title", text.title)
-                } else if line.starts_with("priority:") {
-                    scalar_line(&line, "priority", text.priority)
-                } else {
-                    line
-                }
-            })
-            .collect();
-        content = assemble(&lines, &body);
+        let (lines, _body) = split_ticket(&content, template_path)?;
+        let security = text.ticket_type == "security";
+        let stub_body = security.then(|| security_stub_body(id));
+        let fields = EditFields {
+            title: if security {
+                SECURITY_STUB_TITLE.to_string()
+            } else {
+                text.title.to_string()
+            },
+            priority: text.priority.to_string(),
+            ticket_type: text.ticket_type.to_string(),
+            milestone: text.milestone.to_string(),
+            dependencies: text.dependencies.to_vec(),
+            ref_adrs: text.ref_adrs.to_vec(),
+            ref_prds: text.ref_prds.to_vec(),
+            ref_docs: text.ref_docs.to_vec(),
+            body: if security {
+                stub_body.clone().unwrap_or_default()
+            } else {
+                text.body.to_string()
+            },
+        };
+        let mut lines = apply_edit_fields(lines, &fields)?;
+        // Status is not an edit-dialog field write; create sets it explicitly.
+        lines = set_or_insert_scalar(lines, "status", text.status, InsertAnchor::AfterKey("title"));
+        content = assemble(&lines, &body_for_write(&fields.body));
     }
 
     let filename = format!("{}.md", id);
@@ -419,8 +570,9 @@ pub fn create_ticket_in_column(
     create_ticket_in_column_with(id, items_dir, template_path, column_tickets, None)
 }
 
-/// Like `create_ticket_in_column`, with the typed title and priority written
-/// into the new file in its first write.
+/// Like `create_ticket_in_column`, with every dialog field written into the
+/// new file in its first write. `column_tickets` must be the tickets already
+/// in the status column chosen in the dialog (SB-025 order rules).
 pub fn create_ticket_in_column_with(
     id: &str,
     items_dir: &Path,
@@ -706,47 +858,370 @@ pub fn write_milestone(path: &Path, milestone: &str) -> Result<(), String> {
 
 /// Edit a ticket's user-facing fields in one pass.
 /// Only the listed fields are touched; all other frontmatter and the body
-/// are preserved verbatim.
+/// are preserved verbatim. Missing keys are inserted when the dialog sets them.
 pub struct EditFields {
     pub title: String,
     pub priority: String,
     pub ticket_type: String,
     pub milestone: String,
+    pub dependencies: Vec<String>,
+    pub ref_adrs: Vec<String>,
+    pub ref_prds: Vec<String>,
+    pub ref_docs: Vec<String>,
     pub body: String,
 }
 
 pub fn write_fields(path: &Path, fields: &EditFields) -> Result<(), String> {
     let content = fs::read_to_string(path)
         .map_err(|e| format!("Cannot read {:?}: {}", path, e))?;
-    // The old body is ignored: it is replaced wholesale.
-    let (lines, _old_body) = split_ticket(&content, path)?;
-
-    let new_lines: Vec<String> = lines
-        .into_iter()
-        .map(|line| {
-            if line.starts_with("title:") {
-                scalar_line(&line, "title", &fields.title)
-            } else if line.starts_with("priority:") {
-                scalar_line(&line, "priority", &fields.priority)
-            } else if line.starts_with("type:") {
-                scalar_line(&line, "type", &fields.ticket_type)
-            } else if line.starts_with("milestone:") {
-                scalar_line(&line, "milestone", &fields.milestone)
-            } else {
-                line
-            }
-        })
-        .collect();
-
-    // Body always starts with a blank line.
-    let new_body = if fields.body.is_empty() {
-        String::new()
+    let (lines, old_body) = split_ticket(&content, path)?;
+    let new_lines = apply_edit_fields(lines, fields)?;
+    // Keep the body bytes when the dialog text matches what was loaded (trimmed).
+    let new_body = if old_body.trim() == fields.body.trim() {
+        old_body
     } else {
-        format!("\n{}", fields.body.trim_start_matches('\n'))
+        body_for_write(&fields.body)
     };
-
     fs::write(path, assemble(&new_lines, &new_body))
         .map_err(|e| format!("Cannot write {:?}: {}", path, e))
+}
+
+fn body_for_write(body: &str) -> String {
+    if body.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", body.trim_start_matches('\n'))
+    }
+}
+
+/// Where to put a missing frontmatter scalar line.
+enum InsertAnchor {
+    AfterKey(&'static str),
+    BeforeKey(&'static str),
+    BeforeReferencesOrEnd,
+}
+
+fn apply_edit_fields(lines: Vec<String>, fields: &EditFields) -> Result<Vec<String>, String> {
+    let mut lines = set_or_insert_scalar(lines, "title", &fields.title, InsertAnchor::AfterKey("id"));
+    lines = set_or_insert_scalar(lines, "priority", &fields.priority, InsertAnchor::AfterKey("status"));
+    lines = set_or_insert_scalar(lines, "type", &fields.ticket_type, InsertAnchor::AfterKey("status"));
+    lines = set_or_insert_scalar(
+        lines,
+        "milestone",
+        &fields.milestone,
+        InsertAnchor::BeforeKey("dependencies"),
+    );
+    lines = set_or_replace_list(lines, "dependencies", &fields.dependencies)?;
+    let refs_needed = references_block_range(&lines).is_some()
+        || !fields.ref_adrs.is_empty()
+        || !fields.ref_prds.is_empty()
+        || !fields.ref_docs.is_empty();
+    if refs_needed {
+        lines = ensure_references_block(lines);
+        lines = set_or_replace_nested_list(lines, "adrs", &fields.ref_adrs)?;
+        lines = set_or_replace_nested_list(lines, "prds", &fields.ref_prds)?;
+        lines = set_or_replace_nested_list(lines, "docs", &fields.ref_docs)?;
+    }
+    Ok(lines)
+}
+
+/// Rewrite existing top-level scalar lines for the given keys; leave others alone.
+fn rewrite_scalar_keys(lines: Vec<String>, pairs: &[(&str, &str)]) -> Vec<String> {
+    lines
+        .into_iter()
+        .map(|line| {
+            for &(key, value) in pairs {
+                let prefix = format!("{}:", key);
+                if line.starts_with(&prefix) {
+                    return scalar_line(&line, key, value);
+                }
+            }
+            line
+        })
+        .collect()
+}
+
+/// Replace an existing top-level scalar, or insert it when missing.
+/// A missing key is left missing when `value` is empty, so an untouched
+/// save stays byte-identical.
+fn set_or_insert_scalar(lines: Vec<String>, key: &str, value: &str, anchor: InsertAnchor) -> Vec<String> {
+    let prefix = format!("{}:", key);
+    if lines.iter().any(|l| l.starts_with(&prefix)) {
+        return rewrite_scalar_keys(lines, &[(key, value)]);
+    }
+    if value.is_empty() {
+        return lines;
+    }
+    let new_line = format!("{}: {}", key, yaml_scalar(value));
+    insert_line(lines, new_line, anchor)
+}
+
+fn insert_line(mut lines: Vec<String>, new_line: String, anchor: InsertAnchor) -> Vec<String> {
+    let idx = match anchor {
+        InsertAnchor::AfterKey(after) => {
+            let prefix = format!("{}:", after);
+            lines.iter().position(|l| l.starts_with(&prefix)).map(|i| i + 1)
+        }
+        InsertAnchor::BeforeKey(before) => {
+            let prefix = format!("{}:", before);
+            lines.iter().position(|l| l.starts_with(&prefix))
+        }
+        InsertAnchor::BeforeReferencesOrEnd => lines
+            .iter()
+            .position(|l| l.starts_with("references:"))
+            .or_else(|| lines.iter().position(|l| l.starts_with("order:"))),
+    };
+    match idx {
+        Some(i) => {
+            lines.insert(i, new_line);
+            lines
+        }
+        None => {
+            while lines.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+                lines.pop();
+            }
+            lines.push(new_line);
+            lines
+        }
+    }
+}
+
+/// How a YAML list appears in the file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListStyle {
+    Flow,
+    Block,
+}
+
+fn flow_list_text(items: &[String]) -> String {
+    if items.is_empty() {
+        "[]".to_string()
+    } else {
+        let inner: Vec<String> = items.iter().map(|s| yaml_scalar(s)).collect();
+        format!("[{}]", inner.join(", "))
+    }
+}
+
+fn decoded_string_list(value: &serde_yaml::Value) -> Option<Vec<String>> {
+    match value {
+        serde_yaml::Value::Sequence(seq) => {
+            let mut out = Vec::with_capacity(seq.len());
+            for v in seq {
+                match v {
+                    serde_yaml::Value::String(s) => out.push(s.clone()),
+                    serde_yaml::Value::Number(n) => out.push(n.to_string()),
+                    serde_yaml::Value::Bool(b) => out.push(b.to_string()),
+                    serde_yaml::Value::Null => out.push(String::new()),
+                    _ => return None,
+                }
+            }
+            Some(out)
+        }
+        serde_yaml::Value::Null => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+fn lists_equal(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x == y)
+}
+
+/// Span of a top-level list key: `(start_idx, end_exclusive, style)`.
+fn top_level_list_span(lines: &[String], key: &str) -> Option<(usize, usize, ListStyle)> {
+    let prefix = format!("{}:", key);
+    let start = lines.iter().position(|l| l.starts_with(&prefix))?;
+    let after = lines[start][prefix.len()..].trim();
+    if after.is_empty() {
+        let mut end = start + 1;
+        while end < lines.len() {
+            let l = &lines[end];
+            if l.is_empty() {
+                break;
+            }
+            let trimmed = l.trim_start();
+            if !l.starts_with(' ') && !l.starts_with('\t') {
+                break;
+            }
+            if trimmed.starts_with('-') || trimmed.is_empty() {
+                end += 1;
+                continue;
+            }
+            break;
+        }
+        Some((start, end, ListStyle::Block))
+    } else {
+        Some((start, start + 1, ListStyle::Flow))
+    }
+}
+
+fn current_top_level_list(lines: &[String], key: &str) -> Option<(usize, usize, ListStyle, Vec<String>)> {
+    let (start, end, style) = top_level_list_span(lines, key)?;
+    let yaml = lines[start..end].join("\n");
+    let value: serde_yaml::Value = serde_yaml::from_str(&yaml).ok()?;
+    let mapping = value.as_mapping()?;
+    let list = decoded_string_list(mapping.get(serde_yaml::Value::String(key.into()))?)?;
+    Some((start, end, style, list))
+}
+
+fn block_list_lines(key: &str, items: &[String], indent: &str, item_indent: &str) -> Vec<String> {
+    // An empty block list is written as flow `[]` so the file still parses as a
+    // sequence (a bare `key:` is YAML null and fails Vec deserialization).
+    if items.is_empty() {
+        return vec![format!("{}{}: []", indent, key)];
+    }
+    let mut out = vec![format!("{}{}:", indent, key)];
+    for item in items {
+        out.push(format!("{}- {}", item_indent, yaml_scalar(item)));
+    }
+    out
+}
+
+fn set_or_replace_list(mut lines: Vec<String>, key: &str, items: &[String]) -> Result<Vec<String>, String> {
+    if let Some((start, end, style, current)) = current_top_level_list(&lines, key) {
+        if lists_equal(&current, items) {
+            return Ok(lines);
+        }
+        let replacement = match style {
+            ListStyle::Flow => vec![format!("{}: {}", key, flow_list_text(items))],
+            ListStyle::Block => block_list_lines(key, items, "", "  "),
+        };
+        lines.splice(start..end, replacement);
+        return Ok(lines);
+    }
+    // Key line exists but is not a decodeable list: replace that span.
+    if let Some((start, end, style)) = top_level_list_span(&lines, key) {
+        let replacement = match style {
+            ListStyle::Flow => vec![format!("{}: {}", key, flow_list_text(items))],
+            ListStyle::Block => block_list_lines(key, items, "", "  "),
+        };
+        lines.splice(start..end, replacement);
+        return Ok(lines);
+    }
+    if items.is_empty() {
+        return Ok(lines);
+    }
+    let new_line = format!("{}: {}", key, flow_list_text(items));
+    Ok(insert_line(lines, new_line, InsertAnchor::BeforeReferencesOrEnd))
+}
+
+fn references_block_range(lines: &[String]) -> Option<(usize, usize)> {
+    let start = lines.iter().position(|l| l.starts_with("references:"))?;
+    let mut end = start + 1;
+    while end < lines.len() {
+        let l = &lines[end];
+        if l.is_empty() {
+            break;
+        }
+        if !l.starts_with(' ') && !l.starts_with('\t') {
+            break;
+        }
+        end += 1;
+    }
+    Some((start, end))
+}
+
+fn ensure_references_block(mut lines: Vec<String>) -> Vec<String> {
+    if references_block_range(&lines).is_some() {
+        return lines;
+    }
+    let block = [
+        "references:".to_string(),
+        "  adrs: []".to_string(),
+        "  prds: []".to_string(),
+        "  docs: []".to_string(),
+    ];
+    let idx = lines.iter().position(|l| l.starts_with("order:"));
+    match idx {
+        Some(i) => {
+            for (n, line) in block.into_iter().enumerate() {
+                lines.insert(i + n, line);
+            }
+        }
+        None => {
+            while lines.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+                lines.pop();
+            }
+            lines.extend(block);
+        }
+    }
+    lines
+}
+
+fn nested_list_span(lines: &[String], key: &str) -> Option<(usize, usize, ListStyle)> {
+    let (ref_start, ref_end) = references_block_range(lines)?;
+    let prefix = format!("  {}:", key);
+    let start = (ref_start + 1..ref_end).find(|&i| lines[i].starts_with(&prefix))?;
+    let after = lines[start][prefix.len()..].trim();
+    if after.is_empty() {
+        let mut end = start + 1;
+        while end < ref_end {
+            let l = &lines[end];
+            let indent = l.len() - l.trim_start().len();
+            if indent >= 4 && (l.trim_start().starts_with('-') || l.trim().is_empty()) {
+                end += 1;
+                continue;
+            }
+            break;
+        }
+        Some((start, end, ListStyle::Block))
+    } else {
+        Some((start, start + 1, ListStyle::Flow))
+    }
+}
+
+fn current_nested_list(lines: &[String], key: &str) -> Option<(usize, usize, ListStyle, Vec<String>)> {
+    let (start, end, style) = nested_list_span(lines, key)?;
+    let list = match style {
+        ListStyle::Flow => {
+            let prefix = format!("  {}:", key);
+            let raw = lines[start][prefix.len()..].trim();
+            let value: serde_yaml::Value = serde_yaml::from_str(&format!("k: {}", raw)).ok()?;
+            decoded_string_list(value.as_mapping()?.get("k")?)?
+        }
+        ListStyle::Block => {
+            let mut y = String::from("k:\n");
+            for line in &lines[start + 1..end] {
+                let rest = line.strip_prefix("  ").unwrap_or(line.as_str());
+                y.push_str(rest);
+                y.push('\n');
+            }
+            let value: serde_yaml::Value = serde_yaml::from_str(&y).ok()?;
+            decoded_string_list(value.as_mapping()?.get("k")?)?
+        }
+    };
+    Some((start, end, style, list))
+}
+
+fn set_or_replace_nested_list(mut lines: Vec<String>, key: &str, items: &[String]) -> Result<Vec<String>, String> {
+    if let Some((start, end, style, current)) = current_nested_list(&lines, key) {
+        if lists_equal(&current, items) {
+            return Ok(lines);
+        }
+        let replacement = match style {
+            ListStyle::Flow => vec![format!("  {}: {}", key, flow_list_text(items))],
+            ListStyle::Block => block_list_lines(key, items, "  ", "    "),
+        };
+        lines.splice(start..end, replacement);
+        return Ok(lines);
+    }
+    // Nested key line exists but is not decodeable: replace that span.
+    if let Some((start, end, style)) = nested_list_span(&lines, key) {
+        let replacement = match style {
+            ListStyle::Flow => vec![format!("  {}: {}", key, flow_list_text(items))],
+            ListStyle::Block => block_list_lines(key, items, "  ", "    "),
+        };
+        lines.splice(start..end, replacement);
+        return Ok(lines);
+    }
+    // Key missing inside references: insert only when the dialog sets items.
+    if items.is_empty() {
+        return Ok(lines);
+    }
+    if let Some((_rs, re)) = references_block_range(&lines) {
+        lines.insert(re, format!("  {}: {}", key, flow_list_text(items)));
+        return Ok(lines);
+    }
+    Err(format!("references block missing while writing {}", key))
 }
 
 /// Decide the order values to write when `dragged_id` is placed in a column.
@@ -1458,6 +1933,10 @@ mod tests {
                 priority: "should".into(),
                 ticket_type: "bug".into(),
                 milestone: "M2".into(),
+                dependencies: vec![],
+                ref_adrs: vec![],
+                ref_prds: vec![],
+                ref_docs: vec![],
                 body: "Body text".into(),
             },
         )
@@ -1593,6 +2072,10 @@ mod tests {
             priority: "must".into(),
             ticket_type: "feature".into(),
             milestone: "M1".into(),
+            dependencies: vec![],
+            ref_adrs: vec![],
+            ref_prds: vec![],
+            ref_docs: vec![],
             body: "b".into(),
         }
     }
@@ -1621,12 +2104,24 @@ mod tests {
         let template = template_file(&tpl_dir);
         for (i, title) in SPECIAL_TITLES.iter().enumerate() {
             let id = format!("SB-{:03}", i + 1);
+            let deps = Vec::new();
             let path = create_ticket_in_column_with(
                 &id,
                 &dir,
                 &template,
                 &[],
-                Some(NewTicketText { title, priority: "should" }),
+                Some(NewTicketText {
+                    title,
+                    status: "OPEN",
+                    priority: "should",
+                    ticket_type: "feature",
+                    milestone: "M1",
+                    dependencies: &deps,
+                    ref_adrs: &deps,
+                    ref_prds: &deps,
+                    ref_docs: &deps,
+                    body: "## Description\n",
+                }),
             )
             .unwrap();
             let t = read_ticket(&path).unwrap();
@@ -1689,6 +2184,10 @@ mod tests {
                     priority: t.frontmatter.priority.clone(),
                     ticket_type: t.frontmatter.ticket_type.clone(),
                     milestone: t.frontmatter.milestone.clone().unwrap_or_default(),
+                    dependencies: t.frontmatter.dependencies.clone(),
+                    ref_adrs: t.frontmatter.references.adrs.clone(),
+                    ref_prds: t.frontmatter.references.prds.clone(),
+                    ref_docs: t.frontmatter.references.docs.clone(),
                     body: t.body.clone(),
                 },
             )
@@ -1710,6 +2209,10 @@ mod tests {
                 priority: "must: now".into(),
                 ticket_type: "a #b".into(),
                 milestone: "1.0".into(),
+                dependencies: vec![],
+                ref_adrs: vec![],
+                ref_prds: vec![],
+                ref_docs: vec![],
                 body: "".into(),
             },
         )
@@ -1770,6 +2273,10 @@ mod tests {
         assert_eq!(t.frontmatter.ticket_type, "feature");
         assert_eq!(t.frontmatter.milestone.as_deref(), Some("M1"));
         assert_eq!(t.frontmatter.order, Some(18.0));
+        assert!(t.frontmatter.dependencies.is_empty());
+        assert!(t.frontmatter.references.adrs.is_empty());
+        assert!(t.frontmatter.references.prds.is_empty());
+        assert!(t.frontmatter.references.docs.is_empty());
         // The title is exactly what the file says, leading quotation mark included.
         assert_eq!(t.frontmatter.title, "\"enter\" closes the \"New Backlog Item\" dialog");
         assert_eq!(t.file_name(), "SB-034.md");
@@ -1932,5 +2439,401 @@ mod tests {
         let t = read_ticket(&path).unwrap();
         assert!(!t.is_broken());
         assert_eq!(t.frontmatter.title, "\"it's --- odd\" really");
+    }
+
+    // --- unified dialog field writing (SB-019) --------------------------------
+
+    fn full_edit(
+        title: &str,
+        priority: &str,
+        ticket_type: &str,
+        milestone: &str,
+        deps: Vec<String>,
+        adrs: Vec<String>,
+        prds: Vec<String>,
+        docs: Vec<String>,
+        body: &str,
+    ) -> EditFields {
+        EditFields {
+            title: title.into(),
+            priority: priority.into(),
+            ticket_type: ticket_type.into(),
+            milestone: milestone.into(),
+            dependencies: deps,
+            ref_adrs: adrs,
+            ref_prds: prds,
+            ref_docs: docs,
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn every_dialog_field_round_trips_including_a_quoted_title() {
+        let dir = temp_dir("sb019-round");
+        let path = dir.join("A-001.md");
+        fs::write(
+            &path,
+            "---\nid: A-001\ntitle: t\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: M1\ndependencies: []\nreferences:\n  adrs: []\n  prds: []\n  docs: []\n---\n\nold\n",
+        )
+        .unwrap();
+        let title = "\"enter\" closes the dialog";
+        write_fields(
+            &path,
+            &full_edit(
+                title,
+                "should",
+                "bug",
+                "M2",
+                vec!["SB-005".into(), "SB-006".into()],
+                vec!["0001-foo.md".into()],
+                vec!["prd.md".into()],
+                vec!["docs/a.md".into()],
+                "## Description\n\nBody here.\n",
+            ),
+        )
+        .unwrap();
+        let t = read_ticket(&path).unwrap();
+        assert_eq!(t.frontmatter.title, title);
+        assert_eq!(t.frontmatter.priority, "should");
+        assert_eq!(t.frontmatter.ticket_type, "bug");
+        assert_eq!(t.frontmatter.milestone.as_deref(), Some("M2"));
+        assert_eq!(t.frontmatter.dependencies, vec!["SB-005", "SB-006"]);
+        assert_eq!(t.frontmatter.references.adrs, vec!["0001-foo.md"]);
+        assert_eq!(t.frontmatter.references.prds, vec!["prd.md"]);
+        assert_eq!(t.frontmatter.references.docs, vec!["docs/a.md"]);
+        assert!(t.body.contains("Body here."));
+    }
+
+    #[test]
+    fn an_unchanged_save_is_byte_for_byte_identical() {
+        let dir = temp_dir("sb019-ident");
+        let path = dir.join("A-001.md");
+        let original = "---\nid: A-001\ntitle: Keep me\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: M1\ndependencies: [SB-005]\nreferences:\n  adrs: []\n  prds: []\n  docs: [backlog/spec.md]\norder: 1.000000\n---\n\n## Description\n\nNotes.\n";
+        fs::write(&path, original).unwrap();
+        let t = read_ticket(&path).unwrap();
+        write_fields(
+            &path,
+            &full_edit(
+                &t.frontmatter.title,
+                &t.frontmatter.priority,
+                &t.frontmatter.ticket_type,
+                t.frontmatter.milestone.as_deref().unwrap_or(""),
+                t.frontmatter.dependencies.clone(),
+                t.frontmatter.references.adrs.clone(),
+                t.frontmatter.references.prds.clone(),
+                t.frontmatter.references.docs.clone(),
+                &t.body,
+            ),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn unknown_type_and_priority_survive_a_save() {
+        let dir = temp_dir("sb019-unknown");
+        let path = dir.join("A-001.md");
+        let original = "---\nid: A-001\ntitle: t\nstatus: OPEN\ntype: custom-type\npriority: urgent\nmilestone: M1\ndependencies: []\n---\n\nbody\n";
+        fs::write(&path, original).unwrap();
+        write_fields(
+            &path,
+            &full_edit("t", "urgent", "custom-type", "M1", vec![], vec![], vec![], vec![], "body"),
+        )
+        .unwrap();
+        let after = fs::read_to_string(&path).unwrap();
+        assert!(after.contains("type: custom-type\n"), "{}", after);
+        assert!(after.contains("priority: urgent\n"), "{}", after);
+        let t = read_ticket(&path).unwrap();
+        assert_eq!(t.frontmatter.ticket_type, "custom-type");
+        assert_eq!(t.frontmatter.priority, "urgent");
+    }
+
+    #[test]
+    fn a_missing_type_line_is_added_when_set() {
+        let dir = temp_dir("sb019-missing");
+        let path = dir.join("A-001.md");
+        fs::write(
+            &path,
+            "---\nid: A-001\ntitle: t\nstatus: OPEN\npriority: must\ndependencies: []\n---\n\nbody\n",
+        )
+        .unwrap();
+        write_fields(
+            &path,
+            &full_edit("t", "must", "bug", "M9", vec![], vec![], vec![], vec![], "body"),
+        )
+        .unwrap();
+        let t = read_ticket(&path).unwrap();
+        assert_eq!(t.frontmatter.ticket_type, "bug");
+        assert_eq!(t.frontmatter.milestone.as_deref(), Some("M9"));
+        assert!(fs::read_to_string(&path).unwrap().contains("type: bug\n"));
+        assert!(fs::read_to_string(&path).unwrap().contains("milestone: M9\n"));
+    }
+
+    #[test]
+    fn a_new_ticket_lands_in_the_column_of_its_chosen_status() {
+        let dir = temp_dir("sb019-col");
+        let tpl_dir = temp_dir("sb019-col-tpl");
+        let template = template_file(&tpl_dir);
+        write_ordered(&dir, "SB-001", "READY", Some("1.0"));
+        write_ordered(&dir, "SB-002", "READY", Some("2.0"));
+        write_ordered(&dir, "SB-003", "OPEN", Some("1.0"));
+        let ready = column(&dir, "READY");
+        let deps = Vec::new();
+        create_ticket_in_column_with(
+            "SB-004",
+            &dir,
+            &template,
+            &ready,
+            Some(NewTicketText {
+                title: "New in ready",
+                status: "READY",
+                priority: "could",
+                ticket_type: "chore",
+                milestone: "M1",
+                dependencies: &deps,
+                ref_adrs: &deps,
+                ref_prds: &deps,
+                ref_docs: &deps,
+                body: "## Description\n",
+            }),
+        )
+        .unwrap();
+        let t = read_ticket(&dir.join("SB-004.md")).unwrap();
+        assert_eq!(t.frontmatter.status, "READY");
+        assert_eq!(ids(&column(&dir, "READY")), vec!["SB-001", "SB-002", "SB-004"]);
+        assert!(order_of(&dir, "SB-004").is_some());
+    }
+
+    #[test]
+    fn dependencies_flow_style_is_preserved_when_rewritten() {
+        let dir = temp_dir("sb019-flow");
+        let path = dir.join("A-001.md");
+        fs::write(
+            &path,
+            "---\nid: A-001\ntitle: t\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: M1\ndependencies: [SB-001]\nreferences:\n  adrs: []\n  prds: []\n  docs: []\n---\n\nbody\n",
+        )
+        .unwrap();
+        write_fields(
+            &path,
+            &full_edit(
+                "t",
+                "must",
+                "feature",
+                "M1",
+                vec!["SB-001".into(), "SB-002".into()],
+                vec![],
+                vec![],
+                vec![],
+                "body",
+            ),
+        )
+        .unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("dependencies: [SB-001, SB-002]\n"), "{}", text);
+    }
+
+    #[test]
+    fn parse_comma_list_trims_and_drops_empties() {
+        assert_eq!(
+            parse_comma_list(" SB-005 , SB-006, , "),
+            vec!["SB-005".to_string(), "SB-006".to_string()]
+        );
+        assert!(parse_comma_list("  ").is_empty());
+    }
+
+    #[test]
+    fn fallback_reads_dependencies_and_references() {
+        let dir = temp_dir("sb019-fallback-lists");
+        let path = dir.join("SB-050.md");
+        let original = "---\nid: SB-050\ntitle: \"enter\" closes the dialog\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: M1\ndependencies: [SB-001, SB-002]\nreferences:\n  adrs: [0001-a.md]\n  prds: [prd.md]\n  docs: [docs/a.md]\norder: 1.000000\n---\n\n## Description\n\nBody.\n";
+        fs::write(&path, original).unwrap();
+        let t = read_ticket(&path).unwrap();
+        assert!(t.is_broken());
+        assert_eq!(t.frontmatter.dependencies, vec!["SB-001", "SB-002"]);
+        assert_eq!(t.frontmatter.references.adrs, vec!["0001-a.md"]);
+        assert_eq!(t.frontmatter.references.prds, vec!["prd.md"]);
+        assert_eq!(t.frontmatter.references.docs, vec!["docs/a.md"]);
+
+        repair_title(&path).unwrap();
+        write_fields(
+            &path,
+            &full_edit(
+                &t.frontmatter.title,
+                &t.frontmatter.priority,
+                &t.frontmatter.ticket_type,
+                t.frontmatter.milestone.as_deref().unwrap_or(""),
+                t.frontmatter.dependencies.clone(),
+                t.frontmatter.references.adrs.clone(),
+                t.frontmatter.references.prds.clone(),
+                t.frontmatter.references.docs.clone(),
+                &t.body,
+            ),
+        )
+        .unwrap();
+        let after = fs::read_to_string(&path).unwrap();
+        assert!(after.contains("dependencies: [SB-001, SB-002]\n"), "{}", after);
+        assert!(after.contains("  adrs: [0001-a.md]\n"), "{}", after);
+        assert!(after.contains("  prds: [prd.md]\n"), "{}", after);
+        assert!(after.contains("  docs: [docs/a.md]\n"), "{}", after);
+    }
+
+    #[test]
+    fn incomplete_references_stay_byte_identical_on_untouched_save() {
+        let dir = temp_dir("sb019-incomplete-refs");
+        let path = dir.join("A-001.md");
+        let original = "---\nid: A-001\ntitle: t\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: M1\ndependencies: []\nreferences:\n  adrs: []\norder: 1.000000\n---\n\nbody\n";
+        fs::write(&path, original).unwrap();
+        let t = read_ticket(&path).unwrap();
+        write_fields(
+            &path,
+            &full_edit(
+                &t.frontmatter.title,
+                &t.frontmatter.priority,
+                &t.frontmatter.ticket_type,
+                t.frontmatter.milestone.as_deref().unwrap_or(""),
+                t.frontmatter.dependencies.clone(),
+                t.frontmatter.references.adrs.clone(),
+                t.frontmatter.references.prds.clone(),
+                t.frontmatter.references.docs.clone(),
+                &t.body,
+            ),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn security_create_writes_neutral_stub_title_and_body() {
+        let dir = temp_dir("sb019-sec-create");
+        let tpl_dir = temp_dir("sb019-sec-create-tpl");
+        let template = template_file(&tpl_dir);
+        let deps = Vec::new();
+        let path = create_ticket_in_column_with(
+            "SB-090",
+            &dir,
+            &template,
+            &[],
+            Some(NewTicketText {
+                title: "secret details from the dialog",
+                status: "OPEN",
+                priority: "must",
+                ticket_type: "security",
+                milestone: "M1",
+                dependencies: &deps,
+                ref_adrs: &deps,
+                ref_prds: &deps,
+                ref_docs: &deps,
+                body: "## Description\n\nDo not store this.\n",
+            }),
+        )
+        .unwrap();
+        let t = read_ticket(&path).unwrap();
+        assert_eq!(t.frontmatter.title, SECURITY_STUB_TITLE);
+        assert_eq!(t.frontmatter.ticket_type, "security");
+        assert_eq!(t.body, security_stub_body("SB-090").trim());
+        assert!(!fs::read_to_string(&path).unwrap().contains("Do not store this"));
+    }
+
+    #[test]
+    fn next_id_counts_private_stems() {
+        let root = temp_dir("sb019-next-private");
+        let items = root.join("items");
+        let archive = root.join("archive");
+        let private = root.join("private");
+        fs::create_dir_all(&items).unwrap();
+        fs::create_dir_all(&archive).unwrap();
+        fs::create_dir_all(&private).unwrap();
+        write_ordered(&items, "SB-010", "OPEN", None);
+        fs::write(private.join("SB-040.md"), "---\nid: SB-040\n---\n").unwrap();
+        assert_eq!(next_ticket_id("SB", 3, &items, &archive), "SB-041");
+    }
+
+    #[test]
+    fn ticket_id_rejects_path_segments() {
+        assert!(ticket_id_is_safe("SB-001"));
+        assert!(!ticket_id_is_safe(""));
+        assert!(!ticket_id_is_safe(".."));
+        assert!(!ticket_id_is_safe("a/b"));
+        assert!(!ticket_id_is_safe("a\\b"));
+    }
+
+    #[test]
+    fn clearing_dependencies_writes_empty_list() {
+        let dir = temp_dir("sb019-clear-deps");
+        let path = dir.join("A-001.md");
+        fs::write(
+            &path,
+            "---\nid: A-001\ntitle: t\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: M1\ndependencies:\n  - SB-001\nreferences:\n  adrs: []\n  prds: []\n  docs: []\n---\n\nbody\n",
+        )
+        .unwrap();
+        write_fields(
+            &path,
+            &full_edit("t", "must", "feature", "M1", vec![], vec![], vec![], vec![], "body"),
+        )
+        .unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("dependencies: []\n"), "{}", text);
+    }
+
+    #[test]
+    fn unparseable_dependencies_line_is_replaced_not_duplicated() {
+        let dir = temp_dir("sb019-bad-deps");
+        let path = dir.join("A-001.md");
+        fs::write(
+            &path,
+            "---\nid: A-001\ntitle: t\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: M1\ndependencies: {not: a list}\n---\n\nbody\n",
+        )
+        .unwrap();
+        write_fields(
+            &path,
+            &full_edit(
+                "t",
+                "must",
+                "feature",
+                "M1",
+                vec!["SB-002".into()],
+                vec![],
+                vec![],
+                vec![],
+                "body",
+            ),
+        )
+        .unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("dependencies:").count(), 1, "{}", text);
+        assert!(text.contains("dependencies: [SB-002]\n"), "{}", text);
+    }
+
+    #[test]
+    fn unknown_dependency_ids_lists_only_missing_ones() {
+        let known = vec!["SB-001".into(), "SB-002".into()];
+        assert!(unknown_dependency_ids(&[], &known).is_empty());
+        assert!(unknown_dependency_ids(&[ "SB-001".into() ], &known).is_empty());
+        assert_eq!(
+            unknown_dependency_ids(&[ "SB-001".into(), "SB-099".into(), "SB-100".into() ], &known),
+            vec!["SB-099".to_string(), "SB-100".to_string()]
+        );
+    }
+
+    #[test]
+    fn load_template_seed_reads_every_dialog_field() {
+        let dir = temp_dir("sb019-template-seed");
+        let path = dir.join("_template.md");
+        fs::write(
+            &path,
+            "---\nid: XX-000\ntitle: Template title\nstatus: OPEN\ntype: feature\npriority: must\nmilestone: M1\ndependencies: [SB-001]\nreferences:\n  adrs: [0001.md]\n  prds: []\n  docs: [docs/a.md]\n---\n\n## Description\n\nSeed body.\n",
+        )
+        .unwrap();
+        let seed = load_template_seed(&path).unwrap();
+        assert_eq!(seed.title, "Template title");
+        assert_eq!(seed.status, "OPEN");
+        assert_eq!(seed.priority, "must");
+        assert_eq!(seed.ticket_type, "feature");
+        assert_eq!(seed.milestone, "M1");
+        assert_eq!(seed.dependencies, vec!["SB-001"]);
+        assert_eq!(seed.ref_adrs, vec!["0001.md"]);
+        assert!(seed.ref_prds.is_empty());
+        assert_eq!(seed.ref_docs, vec!["docs/a.md"]);
+        assert!(seed.body.contains("Seed body."));
     }
 }

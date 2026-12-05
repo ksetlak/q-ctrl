@@ -12,11 +12,11 @@ Q-CTRL reads your backlog directly from Markdown files on disk, lets you drag ca
 
 - Reads all tickets from `backlog/items/*.md` at launch
 - Displays them on a 7-column Kanban board: **OPEN → READY → ON-HOLD → IN PROGRESS → AWAITING OPERATOR → CANCELED → DONE**
-- Drag cards between columns to change status, or pick a status in the edit dialog
+- Drag cards between columns to change status, or pick a status in the shared ticket dialog
 - Drag cards within a column to reorder them
 - While dragging, hold the cursor near the top or bottom of a column to scroll its list (mouse-wheel scrolling during a drag is not supported)
-- Click any card to view and edit its fields (title, status, priority, type, milestone, body)
-- Create new tickets directly from the board
+- Click any card, or **+ New Item**, to open the same ticket dialog (title, status, priority, type, milestone, dependencies, ADR/PRD/doc references, body)
+- Create new tickets from that dialog; they land at the bottom of the status column chosen there
 - A **Milestones** view groups tickets by milestone, moves them between milestones by dragging, and closes a milestone when nothing in it is left to do. The board header shows the progress of the current milestone
 - All changes write back to the Markdown files immediately — your AI agent sees them on next run
 
@@ -80,7 +80,7 @@ The **Milestones** button in the header switches from the board to a view with o
 - Drag a not-done card to another milestone to change its `milestone` line. Done cards can't be dragged, and nothing can be dropped on a closed milestone or on the "No milestone" column.
 - **Close milestone** is available when nothing in the milestone is left to do, and asks for confirmation. **Reopen** brings a closed milestone back at once.
 - The board header shows the **current milestone**, the first one in order that isn't closed, with its progress. Click it to open the Milestones view.
-- The board has a switch, **Current milestone** or **All tasks**. It starts on "Current milestone", which shows only that milestone's tickets and hides tickets without a milestone. If there is no current milestone, the board shows everything. A ticket you create on the board while "Current milestone" is on gets the current milestone. The switch isn't remembered between launches.
+- The board has a switch, **Current milestone** or **All tasks**. It starts on "Current milestone", which shows only that milestone's tickets and hides tickets without a milestone. If there is no current milestone, the board shows everything. A new ticket keeps the milestone set in the create dialog (no post-create override from the board switch). The switch isn't remembered between launches.
 - On the board, a card must be dropped inside a column. Dropping it in a gap, or outside the columns or the window, does nothing.
 
 The order of the milestones and which ones are closed are stored in `backlog/milestones.yaml`, a list of names in order, each with an optional `closed: true`:
@@ -145,7 +145,7 @@ Valid `status` values: `OPEN`, `READY`, `ON-HOLD`, `IN_PROGRESS`, `AWAITING_OPER
 
 Valid `priority` values: `must`, `should`, `could`.
 
-When Q-CTRL writes a title or other scalar field, it quotes the value in YAML when plain text would not round-trip. Cards whose frontmatter is invalid YAML stay on the board with a warning when `id` and `status` can still be read; editing or moving them offers to repair the title line first. Files that cannot be shown as tickets appear in a banner above the board. Details: [backlog/spec.md](backlog/spec.md).
+When Q-CTRL writes a title or other scalar field, it quotes the value in YAML when plain text would not round-trip. List fields (`dependencies`, references) keep the file's flow or block style when non-empty, and clearing a list writes `[]`. Cards whose frontmatter is invalid YAML stay on the board with a warning when `id` and `status` can still be read; editing or moving them offers to repair the title line first. Files that cannot be shown as tickets appear in a banner above the board. Details: [backlog/spec.md](backlog/spec.md).
 
 See [Scaffold's backlog schema](https://github.com/ksetlak/scaffold/blob/main/backlog/README.md) for the full spec.
 

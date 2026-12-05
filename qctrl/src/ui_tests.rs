@@ -178,6 +178,8 @@ fn board_ticket(id: &str, status: &str, milestone: Option<&str>) -> crate::ticke
             ticket_type: "feature".to_string(),
             order: None,
             milestone: milestone.map(String::from),
+            dependencies: Vec::new(),
+            references: crate::ticket::TicketReferences::default(),
         },
         body: String::new(),
         path: std::path::PathBuf::new(),
@@ -667,13 +669,19 @@ fn board_autoscroll(app: &AppWindow) {
 fn new_item_enter(app: &AppWindow) {
     let win = app.window();
     app.set_view(0);
-    app.set_dialog_title("".into());
-    app.set_dialog_priority_index(1);
+    app.set_dialog_is_create(true);
+    app.set_edit_title("".into());
+    app.set_edit_priority_index(1);
+    app.set_edit_status_index(0);
+    app.set_edit_type_index(0);
+    app.set_dialog_security_blocked(false);
     app.set_dialog_visible(true);
 
     let confirmed: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
     let sink = confirmed.clone();
-    app.on_new_item_confirmed(move |title, priority| sink.borrow_mut().push((title.to_string(), priority.to_string())));
+    app.on_new_item_confirmed(move |title, _status, priority, _ty, _ms, _deps, _a, _p, _d, _body| {
+        sink.borrow_mut().push((title.to_string(), priority.to_string()));
+    });
 
     // Focus the title field the way a user does: click into it.
     let title_field = i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "LineEdit")
@@ -696,7 +704,7 @@ fn new_item_enter(app: &AppWindow) {
     assert!(app.get_dialog_visible(), "the dialog stays open");
 
     // A title: Enter confirms once, with the title and the chosen priority.
-    app.set_dialog_title("Fix the thing".into());
+    app.set_edit_title("Fix the thing".into());
     press_enter();
     assert_eq!(confirmed.borrow().as_slice(), &[("Fix the thing".to_string(), "should".to_string())]);
 

@@ -51,7 +51,7 @@ A ticket's `milestone` field names its milestone. A second view, Milestones, sho
 - **Move:** only a not-done ticket can be dragged to another milestone, and only to one that isn't closed. The move rewrites the ticket's `milestone` line and nothing else. The "No milestone" column (tickets with no milestone) accepts no drops.
 - **Close:** allowed when no ticket in the milestone is not done (after confirmation). **Reopen** needs no confirmation. Closing and reopening change only `milestones.yaml`.
 - **Current milestone:** the first milestone in order that isn't closed. Its progress is the number of done tickets out of done plus not done.
-- **Board switch:** the board header has a switch, "Current milestone" or "All tasks". It starts on "Current milestone", which shows only that milestone's tickets (tickets without a milestone are hidden). With no current milestone the board shows all tasks. The choice isn't saved between launches. A ticket created on the board in "Current milestone" mode gets the current milestone.
+- **Board switch:** the board header has a switch, "Current milestone" or "All tasks". It starts on "Current milestone", which shows only that milestone's tickets (tickets without a milestone are hidden). With no current milestone the board shows all tasks. The choice isn't saved between launches. A new ticket keeps the milestone set in the create dialog (no post-create override from the board switch).
 - **Board drops:** a card dropped on the board must land inside a column. A drop in a gap, outside the columns or outside the window changes nothing.
 
 ### Filesystem
@@ -66,13 +66,13 @@ Native backend (CoreGraphics on macOS, GTK on Linux). System title bar, native f
 
 User preferences (e.g. theme) stored at `~/.config/scaffold-app/config.toml`. Whenever a preference is written, the app shows a discreet, tasteful notification: "Configuration saved to `~/.config/scaffold-app/config.toml`" — so users stay aware of what's being written to their home directory and can find and clean it up later.
 
-### New ticket creation
+### New ticket creation and editing
 
-App creates new tickets by copying `_template.md`, assigning the next available ID, and opening the edit view.
+"+ New Item" and opening a card share one ticket dialog. The fields are title, status, priority, type, milestone, dependencies, ADR/PRD/doc references (behind a "More" section), and the body. Creating shows the next ID and a Create button; editing shows the existing ID and Save. Create seeds every field from `_template.md` so nothing is written that the person has not seen. The new file is placed at the bottom of the column for the status chosen in the dialog. The create ID is frozen when the dialog opens; if that file already exists at confirm, Create stays open with an error and the proposed ID is refreshed. Creating or saving with `type: security` warns and blocks submit until `backlog/private/{ID}.md` exists. On create with `type: security`, the tracked stub always gets the neutral title `Confidential security ticket` and the fixed stub body from `backlog/README.md` (dialog title/body are not written into `items/`). A dependency ID that is not an existing ticket shows a warning but does not block submit. An empty title disables Create/Save; a failed write keeps the dialog open with its content and shows the error.
 
 ### Frontmatter writing (titles and fields)
 
-Dialogs never write typed text straight into a file. One function (`yaml_scalar`) turns a value into the text after `key: `. It writes the value plain only when reading that line back with `serde_yaml` yields exactly the same text (as a string). Otherwise it wraps the value in single quotes and doubles every single quote inside. Line breaks become spaces (a title is one line). Create and edit paths, and every field they write (`title`, `priority`, `type`, `milestone`), go through this. So a title such as `"enter" closes the "New Backlog Item" dialog` is stored as `title: '"enter" closes the "New Backlog Item" dialog'` and shows on the board exactly as typed. A value that needs no quoting stays plain; editing a ticket without changing a field leaves that field's line unchanged, byte for byte.
+Dialogs never write typed text straight into a file. One function (`yaml_scalar`) turns a value into the text after `key: `. It writes the value plain only when reading that line back with `serde_yaml` yields exactly the same text (as a string). Otherwise it wraps the value in single quotes and doubles every single quote inside. Line breaks become spaces (a title is one line). List fields (`dependencies`, `references.adrs` / `prds` / `docs`) go through the same value-writing path: a list is rewritten only when its decoded items change, and the file's flow (`[a, b]`) or block (`- item`) style is kept for non-empty lists. Clearing a list writes flow `[]` even when the file used block style, so the value stays a YAML sequence. A missing nested reference key is left missing when the dialog value is empty; it is inserted only when set non-empty. Create and edit paths, and every field they write (`title`, `status`, `priority`, `type`, `milestone`, and those lists), go through this. So a title such as `"enter" closes the "New Backlog Item" dialog` is stored as `title: '"enter" closes the "New Backlog Item" dialog'` and shows on the board exactly as typed. A value that needs no quoting stays plain; editing a ticket without changing a field leaves that field's line unchanged, byte for byte. A missing frontmatter key is added when the dialog sets a value for it.
 
 ### Frontmatter splitting
 
@@ -80,13 +80,13 @@ The open and close `---` markers are whole delimiter lines only (`---` with opti
 
 ### Next ticket ID
 
-`next_ticket_id` takes the highest number from either a ticket's `id` field or its file name (`SB-034.md`) in `backlog/items/` and `backlog/archive/`. A file that cannot be parsed still keeps its number taken, so Create never proposes an ID that already exists as a file.
+`next_ticket_id` takes the highest number from either a ticket's `id` field or its file name (`SB-034.md`) in `backlog/items/`, `backlog/archive/`, and `backlog/private/`. A file that cannot be parsed still keeps its number taken, so Create never proposes an ID that already exists as a file.
 
 ### Broken and unreadable ticket files
 
 No `.md` file in `backlog/items/` is skipped silently. Each problem file is reported once per load (not once per internal read).
 
-- **Broken YAML, but `id` and `status` readable:** a fallback reader takes those lines (and `title`, `priority`, and other simple fields) as plain text. The title is everything after `title:`, trimmed, so a leading quotation mark displays as written. The card stays in its status column with a red border and a "! Broken YAML" mark. Opening it shows the file name and the parse error, and notes that saving will offer a repair first.
+- **Broken YAML, but `id` and `status` readable:** a fallback reader takes those lines (and `title`, `priority`, other simple fields, and list fields when they can be read) as plain text. The title is everything after `title:`, trimmed, so a leading quotation mark displays as written. The card stays in its status column with a red border and a "! Broken YAML" mark. Opening it shows the file name and the parse error, and notes that saving will offer a repair first.
 - **Unreadable (`id` or `status` missing, no frontmatter, or the file cannot be read):** the file is not a board card. A banner above the board lists each such file by name with its error.
 
 ### Title-line repair

@@ -9,8 +9,10 @@ use std::sync::{Arc, Mutex};
 use prompts::DialogPrompts;
 use root::{open_debug_log, resolve_root, working_dir, RootOutcome};
 use ticket::{
-    apply_drop, apply_status_change, create_ticket_in_column_with, load_all, next_ticket_id, repair_title,
-    write_fields, EditFields, NewTicketText, Ticket, UnreadableFile,
+    apply_drop, apply_status_change, create_ticket_in_column_with, format_comma_list, load_all,
+    load_template_seed, next_ticket_id, parse_comma_list, private_ticket_exists, repair_title,
+    ticket_id_is_safe, unknown_dependency_ids, write_fields, EditFields, NewTicketText, Ticket,
+    UnreadableFile,
 };
 use log::{debug, info, warn};
 
@@ -49,11 +51,15 @@ enum PendingAction {
     Edit {
         id: String,
         title: String,
-        priority_idx: i32,
-        type_idx: i32,
-        milestone: String,
-        body: String,
         status: String,
+        priority: String,
+        ticket_type: String,
+        milestone: String,
+        deps: String,
+        ref_adrs: String,
+        ref_prds: String,
+        ref_docs: String,
+        body: String,
     },
 }
 
@@ -239,12 +245,95 @@ fn main() {
     let app = AppWindow::new().expect("Failed to create application window");
     reload(&app, &items_dir, &tickets, &milestones_path);
 
-    // --- New item: requested (compute next ID) ---
+    // Fixed model arrays — must match the ComboBox defaults in app.slint.
+    const PRIORITY_MODEL: &[&str] = &["must", "should", "could"];
+    const TYPE_MODEL: &[&str] = &[
+        "feature", "bug", "refactor", "perf", "security", "chore", "docs", "test", "setup", "infra",
+    ];
+    const STATUS_MODEL: &[&str] = &[
+        "OPEN",
+        "READY",
+        "ON-HOLD",
+        "IN_PROGRESS",
+        "AWAITING_OPERATOR",
+        "CANCELED",
+        "DONE",
+    ];
+
+    /// ComboBox model and selected index. A non-canonical value is prepended.
+    fn enum_combo(known: &[&str], current: &str) -> (slint::ModelRc<slint::SharedString>, i32) {
+        if let Some(idx) = known.iter().position(|&v| v == current) {
+            let items: Vec<slint::SharedString> = known.iter().map(|&s| s.into()).collect();
+            (slint::ModelRc::new(slint::VecModel::from(items)), idx as i32)
+        } else if current.is_empty() {
+            // Missing line: show an empty choice, not the first known value.
+            let mut items: Vec<slint::SharedString> = Vec::with_capacity(known.len() + 1);
+            items.push("".into());
+            items.extend(known.iter().map(|&s| s.into()));
+            (slint::ModelRc::new(slint::VecModel::from(items)), 0)
+        } else {
+            let mut items: Vec<slint::SharedString> = Vec::with_capacity(known.len() + 1);
+            items.push(current.into());
+            items.extend(known.iter().map(|&s| s.into()));
+            (slint::ModelRc::new(slint::VecModel::from(items)), 0)
+        }
+    }
+
+    fn apply_dep_warning(app: &AppWindow, deps_text: &str, tickets: &[Ticket]) {
+        let deps = parse_comma_list(deps_text);
+        let known: Vec<String> = tickets.iter().map(|t| t.frontmatter.id.clone()).collect();
+        let unknown = unknown_dependency_ids(&deps, &known);
+        if unknown.is_empty() {
+            app.set_dialog_dep_warning("".into());
+        } else {
+            app.set_dialog_dep_warning(
+                format!("Unknown dependency ID(s): {}", unknown.join(", ")).into(),
+            );
+        }
+    }
+
+    fn apply_security_gate(app: &AppWindow, items_dir: &std::path::Path, id: &str, ticket_type: &str) {
+        if ticket_type == "security" {
+            let exists = private_ticket_exists(items_dir, id);
+            app.set_dialog_security_blocked(!exists);
+            if exists {
+                app.set_dialog_security_warning("".into());
+            } else {
+                let action = if app.get_dialog_is_create() {
+                    "create"
+                } else {
+                    "save"
+                };
+                app.set_dialog_security_warning(
+                    format!(
+                        "type is security: {} is blocked until backlog/private/{}.md exists.",
+                        action, id
+                    )
+                    .into(),
+                );
+            }
+        } else {
+            app.set_dialog_security_blocked(false);
+            app.set_dialog_security_warning("".into());
+        }
+    }
+
+    fn refresh_create_id(app: &AppWindow, items_dir: &std::path::Path, archive_dir: &std::path::Path, answers_path: &std::path::Path, tickets: &[Ticket]) -> String {
+        let key = resolve_project_key(answers_path, tickets);
+        let digits = ticket::read_ticket_id_digits(answers_path);
+        let next_id = next_ticket_id(&key, digits, items_dir, archive_dir);
+        app.set_dialog_next_id(next_id.clone().into());
+        app.set_edit_id(next_id.clone().into());
+        next_id
+    }
+
+    // --- New item: requested (seed from template, next ID) ---
     {
         let app_weak = app.as_weak();
         let items_dir_c = items_dir.clone();
         let archive_dir_c = archive_dir.clone();
         let answers_path_c = answers_path.clone();
+        let template_path_c = template_path.clone();
         let tickets_c = tickets.clone();
         app.on_new_item_requested(move || {
             let locked = tickets_c.lock().unwrap();
@@ -253,9 +342,46 @@ fn main() {
             let digits = ticket::read_ticket_id_digits(&answers_path_c);
             let next_id = next_ticket_id(&key, digits, &items_dir_c, &archive_dir_c);
             info!("Next ID: {}", next_id);
+            let seed = match load_template_seed(&template_path_c) {
+                Ok(s) => s,
+                Err(e) => {
+                    warn!("Cannot seed create dialog from template: {}", e);
+                    if let Some(app) = app_weak.upgrade() {
+                        app.set_dialog_error(e.into());
+                    }
+                    return;
+                }
+            };
             if let Some(app) = app_weak.upgrade() {
-                app.set_dialog_next_id(next_id.into());
+                let (status_model, status_idx) = enum_combo(STATUS_MODEL, &seed.status);
+                let (priority_model, priority_idx) = enum_combo(PRIORITY_MODEL, &seed.priority);
+                let (type_model, type_idx) = enum_combo(TYPE_MODEL, &seed.ticket_type);
+                app.set_dialog_is_create(true);
+                app.set_dialog_next_id(next_id.clone().into());
+                app.set_edit_id(next_id.clone().into());
+                app.set_edit_title(seed.title.into());
+                app.set_dialog_title(app.get_edit_title());
+                app.set_edit_status_model(status_model);
+                app.set_edit_status_index(status_idx);
+                app.set_edit_priority_model(priority_model);
+                app.set_edit_priority_index(priority_idx);
+                app.set_dialog_priority_index(priority_idx);
+                app.set_edit_type_model(type_model);
+                app.set_edit_type_index(type_idx);
+                app.set_edit_milestone(seed.milestone.into());
+                app.set_edit_deps(format_comma_list(&seed.dependencies).into());
+                app.set_edit_ref_adrs(format_comma_list(&seed.ref_adrs).into());
+                app.set_edit_ref_prds(format_comma_list(&seed.ref_prds).into());
+                app.set_edit_ref_docs(format_comma_list(&seed.ref_docs).into());
+                app.set_edit_body(seed.body.into());
+                app.set_edit_broken(false);
+                app.set_edit_file("".into());
+                app.set_edit_parse_error("".into());
                 app.set_dialog_error("".into());
+                app.set_edit_error("".into());
+                app.set_dialog_more_open(false);
+                apply_dep_warning(&app, &app.get_edit_deps(), &locked);
+                apply_security_gate(&app, &items_dir_c, &next_id, &seed.ticket_type);
             }
         });
     }
@@ -269,50 +395,98 @@ fn main() {
         let template_path_c = template_path.clone();
         let tickets_c = tickets.clone();
         let milestones_path_c = milestones_path.clone();
-        app.on_new_item_confirmed(move |title, priority| {
-            let app = match app_weak.upgrade() {
-                Some(a) => a,
-                None => return,
-            };
+        app.on_new_item_confirmed(
+            move |title, status, priority, ticket_type, milestone, deps, adrs, prds, docs, body| {
+                let app = match app_weak.upgrade() {
+                    Some(a) => a,
+                    None => return,
+                };
 
-            let locked = tickets_c.lock().unwrap();
-            let key = resolve_project_key(&answers_path_c, &locked);
-            // New tickets start in the OPEN column and appear at its bottom.
-            let open_column: Vec<Ticket> = locked
-                .iter()
-                .filter(|t| t.frontmatter.status.eq_ignore_ascii_case("OPEN"))
-                .cloned()
-                .collect();
-            drop(locked);
+                let locked = tickets_c.lock().unwrap();
+                let status = status.to_string();
+                let column: Vec<Ticket> = locked
+                    .iter()
+                    .filter(|t| t.frontmatter.status.eq_ignore_ascii_case(&status))
+                    .cloned()
+                    .collect();
+                let id = app.get_dialog_next_id().to_string();
+                if !ticket_id_is_safe(&id) {
+                    let refreshed = refresh_create_id(
+                        &app,
+                        &items_dir_c,
+                        &archive_dir_c,
+                        &answers_path_c,
+                        &locked,
+                    );
+                    apply_security_gate(&app, &items_dir_c, &refreshed, ticket_type.as_str());
+                    app.set_dialog_error(format!("Invalid ticket ID; proposed ID refreshed to {}.", refreshed).into());
+                    return;
+                }
+                let dest = items_dir_c.join(format!("{}.md", id));
+                if dest.exists() {
+                    let refreshed = refresh_create_id(
+                        &app,
+                        &items_dir_c,
+                        &archive_dir_c,
+                        &answers_path_c,
+                        &locked,
+                    );
+                    apply_security_gate(&app, &items_dir_c, &refreshed, ticket_type.as_str());
+                    app.set_dialog_error(
+                        format!(
+                            "ID {} is already taken; proposed ID refreshed to {}.",
+                            id, refreshed
+                        )
+                        .into(),
+                    );
+                    return;
+                }
+                drop(locked);
 
-            let digits = ticket::read_ticket_id_digits(&answers_path_c);
-            let next_id = next_ticket_id(&key, digits, &items_dir_c, &archive_dir_c);
-            info!("Creating ticket {} (title={:?}, priority={})", next_id, title, priority);
+                if ticket_type.as_str() == "security" && !private_ticket_exists(&items_dir_c, &id) {
+                    apply_security_gate(&app, &items_dir_c, &id, "security");
+                    return;
+                }
+                let deps_v = parse_comma_list(&deps);
+                let adrs_v = parse_comma_list(&adrs);
+                let prds_v = parse_comma_list(&prds);
+                let docs_v = parse_comma_list(&docs);
+                info!(
+                    "Creating ticket {} (title={:?}, status={}, priority={})",
+                    id, title, status, priority
+                );
 
-            // Title and priority are written through the YAML scalar writer,
-            // in the same write that creates the file.
-            let text = NewTicketText { title: title.as_str(), priority: priority.as_str() };
-            match create_ticket_in_column_with(&next_id, &items_dir_c, &template_path_c, &open_column, Some(text)) {
-                Ok(path) => {
-                    info!("Created {:?}", path);
-                    // On the "Current milestone" board a new ticket joins the
-                    // current milestone, so it doesn't vanish at once. On
-                    // "All tasks" it keeps the template's milestone.
-                    let current = app.get_current_milestone().to_string();
-                    if !app.get_board_all() && !current.is_empty() {
-                        if let Err(e) = ticket::write_milestone(&path, &current) {
-                            warn!("Could not set milestone {:?} on {}: {}", current, next_id, e);
-                        }
+                let text = NewTicketText {
+                    title: title.as_str(),
+                    status: status.as_str(),
+                    priority: priority.as_str(),
+                    ticket_type: ticket_type.as_str(),
+                    milestone: milestone.as_str(),
+                    dependencies: &deps_v,
+                    ref_adrs: &adrs_v,
+                    ref_prds: &prds_v,
+                    ref_docs: &docs_v,
+                    body: body.as_str(),
+                };
+                match create_ticket_in_column_with(
+                    &id,
+                    &items_dir_c,
+                    &template_path_c,
+                    &column,
+                    Some(text),
+                ) {
+                    Ok(path) => {
+                        info!("Created {:?}", path);
+                        reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
+                        app.set_dialog_visible(false);
                     }
-                    reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
-                    app.set_dialog_visible(false);
+                    Err(e) => {
+                        warn!("Failed to create ticket: {}", e);
+                        app.set_dialog_error(e.into());
+                    }
                 }
-                Err(e) => {
-                    warn!("Failed to create ticket: {}", e);
-                    app.set_dialog_error(e.into());
-                }
-            }
-        });
+            },
+        );
     }
 
     // --- New item: cancelled ---
@@ -321,6 +495,31 @@ fn main() {
         app.on_new_item_cancelled(move || {
             if let Some(app) = app_weak.upgrade() {
                 app.set_dialog_visible(false);
+            }
+        });
+    }
+
+    // --- Dialog: live dependency warning and security gate ---
+    {
+        let app_weak = app.as_weak();
+        let tickets_c = tickets.clone();
+        app.on_dialog_deps_edited(move |text| {
+            if let Some(app) = app_weak.upgrade() {
+                apply_dep_warning(&app, text.as_str(), &tickets_c.lock().unwrap());
+            }
+        });
+    }
+    {
+        let app_weak = app.as_weak();
+        let items_dir_c = items_dir.clone();
+        app.on_dialog_type_changed(move |ticket_type| {
+            if let Some(app) = app_weak.upgrade() {
+                let id = if app.get_dialog_is_create() {
+                    app.get_dialog_next_id().to_string()
+                } else {
+                    app.get_edit_id().to_string()
+                };
+                apply_security_gate(&app, &items_dir_c, &id, ticket_type.as_str());
             }
         });
     }
@@ -520,46 +719,11 @@ fn main() {
         });
     }
 
-    // Fixed model arrays — must match the ComboBox model order in app.slint exactly.
-    const PRIORITY_MODEL: &[&str] = &["must", "should", "could"];
-    const TYPE_MODEL: &[&str] = &["feature", "bug", "refactor", "perf", "security", "chore", "docs", "test", "setup", "infra"];
-    // Must match StatusField's default model / KNOWN_STATUSES order exactly.
-    const STATUS_MODEL: &[&str] = &[
-        "OPEN",
-        "READY",
-        "ON-HOLD",
-        "IN_PROGRESS",
-        "AWAITING_OPERATOR",
-        "CANCELED",
-        "DONE",
-    ];
-
-    fn priority_index(s: &str) -> i32 {
-        PRIORITY_MODEL.iter().position(|&v| v == s).unwrap_or(0) as i32
-    }
-
-    fn type_index(s: &str) -> i32 {
-        TYPE_MODEL.iter().position(|&v| v == s).unwrap_or(0) as i32
-    }
-
-    /// ComboBox model and selected index for a ticket's status. A non-canonical
-    /// value (wrong case or typo) is prepended so it shows as-is at index 0.
-    fn status_combo(current: &str) -> (slint::ModelRc<slint::SharedString>, i32) {
-        if let Some(idx) = STATUS_MODEL.iter().position(|&v| v == current) {
-            let items: Vec<slint::SharedString> = STATUS_MODEL.iter().map(|&s| s.into()).collect();
-            (slint::ModelRc::new(slint::VecModel::from(items)), idx as i32)
-        } else {
-            let mut items: Vec<slint::SharedString> = Vec::with_capacity(STATUS_MODEL.len() + 1);
-            items.push(current.into());
-            items.extend(STATUS_MODEL.iter().map(|&s| s.into()));
-            (slint::ModelRc::new(slint::VecModel::from(items)), 0)
-        }
-    }
-
-    // --- Card clicked: open edit dialog ---
+    // --- Card clicked: open the shared ticket dialog in edit mode ---
     {
         let app_weak = app.as_weak();
         let tickets_c = tickets.clone();
+        let items_dir_c = items_dir.clone();
         app.on_card_clicked(move |id| {
             let app = match app_weak.upgrade() {
                 Some(a) => a,
@@ -567,96 +731,131 @@ fn main() {
             };
             let locked = tickets_c.lock().unwrap();
             if let Some(t) = locked.iter().find(|t| t.frontmatter.id == id.as_str()) {
-                let (status_model, status_idx) = status_combo(&t.frontmatter.status);
+                let (status_model, status_idx) = enum_combo(STATUS_MODEL, &t.frontmatter.status);
+                let (priority_model, priority_idx) =
+                    enum_combo(PRIORITY_MODEL, &t.frontmatter.priority);
+                let (type_model, type_idx) = enum_combo(TYPE_MODEL, &t.frontmatter.ticket_type);
+                app.set_dialog_is_create(false);
+                app.set_dialog_more_open(false);
                 app.set_edit_id(t.frontmatter.id.clone().into());
-                app.set_edit_status(t.frontmatter.status.clone().into());
                 app.set_edit_title(t.frontmatter.title.clone().into());
                 app.set_edit_status_model(status_model);
                 app.set_edit_status_index(status_idx);
-                app.set_edit_priority_index(priority_index(&t.frontmatter.priority));
-                app.set_edit_type_index(type_index(&t.frontmatter.ticket_type));
+                app.set_edit_priority_model(priority_model);
+                app.set_edit_priority_index(priority_idx);
+                app.set_edit_type_model(type_model);
+                app.set_edit_type_index(type_idx);
                 app.set_edit_milestone(t.frontmatter.milestone.clone().unwrap_or_default().into());
+                app.set_edit_deps(format_comma_list(&t.frontmatter.dependencies).into());
+                app.set_edit_ref_adrs(format_comma_list(&t.frontmatter.references.adrs).into());
+                app.set_edit_ref_prds(format_comma_list(&t.frontmatter.references.prds).into());
+                app.set_edit_ref_docs(format_comma_list(&t.frontmatter.references.docs).into());
                 app.set_edit_body(t.body.clone().into());
                 app.set_edit_broken(t.is_broken());
                 app.set_edit_file(t.file_name().into());
                 app.set_edit_parse_error(t.parse_error.clone().unwrap_or_default().into());
                 app.set_edit_error("".into());
-                app.set_edit_visible(true);
+                app.set_dialog_error("".into());
+                apply_security_gate(
+                    &app,
+                    &items_dir_c,
+                    &t.frontmatter.id,
+                    &t.frontmatter.ticket_type,
+                );
+                apply_dep_warning(&app, &format_comma_list(&t.frontmatter.dependencies), &locked);
+                app.set_dialog_visible(true);
             }
         });
     }
 
-    // --- Edit confirmed: resolve indices → strings, write fields, maybe move status ---
+    // --- Edit confirmed: write fields, maybe move status ---
     {
         let app_weak = app.as_weak();
         let items_dir_c = items_dir.clone();
         let tickets_c = tickets.clone();
         let milestones_path_c = milestones_path.clone();
         let pending_c = pending.clone();
-        app.on_edit_confirmed(move |id, title, priority_idx, type_idx, milestone, body, status| {
-            let app = match app_weak.upgrade() {
-                Some(a) => a,
-                None => return,
-            };
-            // A flagged card is not written until its title line is repaired.
-            let flagged = broken_ticket(&tickets_c.lock().unwrap(), id.as_str());
-            if let Some(t) = flagged {
-                let action = PendingAction::Edit {
-                    id: id.to_string(),
-                    title: title.to_string(),
-                    priority_idx,
-                    type_idx,
-                    milestone: milestone.to_string(),
-                    body: body.to_string(),
-                    status: status.to_string(),
+        app.on_edit_confirmed(
+            move |id, title, status, priority, ticket_type, milestone, deps, adrs, prds, docs, body| {
+                let app = match app_weak.upgrade() {
+                    Some(a) => a,
+                    None => return,
                 };
-                offer_repair(&app, &pending_c, &t, action);
-                return;
-            }
-            let priority = PRIORITY_MODEL.get(priority_idx as usize).copied().unwrap_or("must");
-            let ticket_type = TYPE_MODEL.get(type_idx as usize).copied().unwrap_or("feature");
-            let path = items_dir_c.join(format!("{}.md", id));
-            let fields = EditFields {
-                title: title.to_string(),
-                priority: priority.to_string(),
-                ticket_type: ticket_type.to_string(),
-                milestone: milestone.to_string(),
-                body: body.to_string(),
-            };
-            let original_status = tickets_c
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|t| t.frontmatter.id == id.as_str())
-                .map(|t| t.frontmatter.status.clone());
-            let status_changed = original_status.as_deref() != Some(status.as_str());
+                if !ticket_id_is_safe(id.as_str()) {
+                    app.set_edit_error("Invalid ticket ID.".into());
+                    return;
+                }
+                if ticket_type.as_str() == "security"
+                    && !private_ticket_exists(&items_dir_c, id.as_str())
+                {
+                    apply_security_gate(&app, &items_dir_c, id.as_str(), "security");
+                    return;
+                }
+                let flagged = broken_ticket(&tickets_c.lock().unwrap(), id.as_str());
+                if let Some(t) = flagged {
+                    let action = PendingAction::Edit {
+                        id: id.to_string(),
+                        title: title.to_string(),
+                        status: status.to_string(),
+                        priority: priority.to_string(),
+                        ticket_type: ticket_type.to_string(),
+                        milestone: milestone.to_string(),
+                        deps: deps.to_string(),
+                        ref_adrs: adrs.to_string(),
+                        ref_prds: prds.to_string(),
+                        ref_docs: docs.to_string(),
+                        body: body.to_string(),
+                    };
+                    offer_repair(&app, &pending_c, &t, action);
+                    return;
+                }
+                let path = items_dir_c.join(format!("{}.md", id));
+                let fields = EditFields {
+                    title: title.to_string(),
+                    priority: priority.to_string(),
+                    ticket_type: ticket_type.to_string(),
+                    milestone: milestone.to_string(),
+                    dependencies: parse_comma_list(&deps),
+                    ref_adrs: parse_comma_list(&adrs),
+                    ref_prds: parse_comma_list(&prds),
+                    ref_docs: parse_comma_list(&docs),
+                    body: body.to_string(),
+                };
+                let original_status = tickets_c
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|t| t.frontmatter.id == id.as_str())
+                    .map(|t| t.frontmatter.status.clone());
+                let status_changed = original_status.as_deref() != Some(status.as_str());
 
-            // Field edits first so a later status move sees the updated title etc.
-            if let Err(e) = write_fields(&path, &fields) {
-                warn!("Edit failed for {}: {}", id, e);
-                app.set_edit_error(e.into());
-                return;
-            }
-
-            if status_changed {
-                let locked = tickets_c.lock().unwrap();
-                let all = locked.clone();
-                drop(locked);
-                if let Err(e) = apply_status_change(&items_dir_c, id.as_str(), status.as_str(), &all) {
-                    warn!("Status change failed for {}: {}", id, e);
+                if let Err(e) = write_fields(&path, &fields) {
+                    warn!("Edit failed for {}: {}", id, e);
                     app.set_edit_error(e.into());
                     return;
                 }
-            }
 
-            info!(
-                "Edited ticket {} (priority={}, type={}, status={})",
-                id, priority, ticket_type, status
-            );
-            app.set_edit_status(status.clone());
-            reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
-            app.set_edit_visible(false);
-        });
+                if status_changed {
+                    let locked = tickets_c.lock().unwrap();
+                    let all = locked.clone();
+                    drop(locked);
+                    if let Err(e) =
+                        apply_status_change(&items_dir_c, id.as_str(), status.as_str(), &all)
+                    {
+                        warn!("Status change failed for {}: {}", id, e);
+                        app.set_edit_error(e.into());
+                        return;
+                    }
+                }
+
+                info!(
+                    "Edited ticket {} (priority={}, type={}, status={})",
+                    id, priority, ticket_type, status
+                );
+                reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
+                app.set_dialog_visible(false);
+            },
+        );
     }
 
     // --- Repair of a flagged ticket's title line: agreed or declined ---
@@ -700,15 +899,31 @@ fn main() {
                 PendingAction::MoveToMilestone { id, target } => {
                     app.invoke_move_to_milestone(id.into(), target.into());
                 }
-                PendingAction::Edit { id, title, priority_idx, type_idx, milestone, body, status } => {
+                PendingAction::Edit {
+                    id,
+                    title,
+                    status,
+                    priority,
+                    ticket_type,
+                    milestone,
+                    deps,
+                    ref_adrs,
+                    ref_prds,
+                    ref_docs,
+                    body,
+                } => {
                     app.invoke_edit_confirmed(
                         id.into(),
                         title.into(),
-                        priority_idx,
-                        type_idx,
-                        milestone.into(),
-                        body.into(),
                         status.into(),
+                        priority.into(),
+                        ticket_type.into(),
+                        milestone.into(),
+                        deps.into(),
+                        ref_adrs.into(),
+                        ref_prds.into(),
+                        ref_docs.into(),
+                        body.into(),
                     );
                 }
             }
@@ -727,7 +942,7 @@ fn main() {
         let app_weak = app.as_weak();
         app.on_edit_cancelled(move || {
             if let Some(app) = app_weak.upgrade() {
-                app.set_edit_visible(false);
+                app.set_dialog_visible(false);
             }
         });
     }

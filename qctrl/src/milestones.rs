@@ -286,7 +286,7 @@ pub fn entries_of(views: &[MilestoneView]) -> Vec<MilestoneEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ticket::{Ticket, TicketFrontmatter};
+    use crate::ticket::{Ticket, TicketFrontmatter, TicketReferences};
 
     fn ticket(id: &str, status: &str, milestone: Option<&str>) -> Ticket {
         Ticket {
@@ -298,6 +298,8 @@ mod tests {
                 ticket_type: "feature".to_string(),
                 order: None,
                 milestone: milestone.map(String::from),
+                dependencies: Vec::new(),
+                references: TicketReferences::default(),
             },
             body: String::new(),
             path: std::path::PathBuf::new(),

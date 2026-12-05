@@ -316,123 +316,38 @@ component KanbanColumn inherits Rectangle {
     }
 }
 
-component NewItemDialog inherits Rectangle {
-    in-out property <string> new-title: "";
-    in-out property <int> new-priority-index: 0;  // index into ["must","should","could"]
-    in property <string> next-id: "";
-    in property <string> error-message: "";
-
-    // Expose selected priority string for the confirm callback
-    pure public function priority-value() -> string {
-        new-priority-index == 1 ? "should" :
-        new-priority-index == 2 ? "could" :
-        "must"
-    }
-
-    // Create and Enter in the title field share this one condition
-    pure function can-create() -> bool {
-        new-title != ""
-    }
-
-    callback confirm();
-    callback cancel();
-
-    background: #00000066;
-
-    Rectangle {
-        width: 420px;
-        height: 280px;
-        border-radius: 10px;
-        background: Palette.background;
-        border-width: 1px;
-        border-color: Palette.border;
-
-        VerticalBox {
-            padding: 24px;
-            spacing: 16px;
-
-            Text {
-                text: "New Backlog Item";
-                font-size: 16px;
-                font-weight: 700;
-                color: Palette.foreground;
-            }
-
-            Text {
-                text: "ID: " + next-id;
-                font-size: 12px;
-                color: Palette.foreground.transparentize(0.4);
-            }
-
-            LineEdit {
-                placeholder-text: "Title";
-                text <=> new-title;
-                accepted => {
-                    if can-create() { confirm(); }
-                }
-            }
-
-            ComboBox {
-                model: ["must", "should", "could"];
-                current-index <=> new-priority-index;
-            }
-
-            if error-message != "" : Text {
-                text: error-message;
-                font-size: 11px;
-                color: #e05252;
-            }
-
-            HorizontalBox {
-                spacing: 8px;
-                alignment: end;
-
-                AppButton {
-                    label: "Cancel";
-                    clicked => { cancel(); }
-                }
-                AppButton {
-                    label: "Create";
-                    primary: true;
-                    enabled: can-create();
-                    clicked => { confirm(); }
-                }
-            }
-        }
-    }
-}
-
-// Status drop-down for edit (and later create) dialogs. The model is the seven
-// board statuses, optionally with a non-canonical file value prepended so the
-// operator sees the raw status instead of a silent remapping.
-component StatusField inherits VerticalLayout {
-    in property <[string]> status-model: [
-        "OPEN", "READY", "ON-HOLD", "IN_PROGRESS",
-        "AWAITING_OPERATOR", "CANCELED", "DONE"
-    ];
-    in-out property <int> status-index: 0;
+// Drop-down for status / priority / type. The model is the known values,
+// optionally with a non-canonical file value prepended so the operator sees
+// the raw value instead of a silent remapping.
+component EnumField inherits VerticalLayout {
+    in property <string> label: "";
+    in property <[string]> model: [];
+    in-out property <int> selected-index: 0;
+    callback changed(string);
 
     spacing: 4px;
 
-    Text {
-        text: "Status";
+    if label != "" : Text {
+        text: label;
         font-size: 11px;
         color: Palette.foreground.transparentize(0.4);
     }
     ComboBox {
-        model: status-model;
-        current-index <=> status-index;
+        model: model;
+        current-index <=> selected-index;
+        selected(text) => { root.changed(text); }
     }
 
-    pure public function selected-status() -> string {
-        status-index < 0 || status-index >= status-model.length ? "" :
-            status-model[status-index]
+    pure public function selected() -> string {
+        selected-index < 0 || selected-index >= model.length ? "" : model[selected-index]
     }
 }
 
-component EditItemDialog inherits Rectangle {
+// One dialog for create and edit: same fields and layout; only the ID label
+// and the submit button (Create vs Save) differ.
+component TicketDialog inherits Rectangle {
+    in property <bool> is-create: false;
     in property <string> ticket-id: "";
-    in property <string> ticket-status: "";
     // Broken-YAML detail (SB-035): shown when the ticket was read by the fallback reader.
     in property <bool> ticket-broken: false;
     in property <string> ticket-file: "";
@@ -443,42 +358,62 @@ component EditItemDialog inherits Rectangle {
         "AWAITING_OPERATOR", "CANCELED", "DONE"
     ];
     in-out property <int> status-index: 0;
+    in property <[string]> priority-model: ["must", "should", "could"];
     in-out property <int> priority-index: 0;
+    in property <[string]> type-model: [
+        "feature", "bug", "refactor", "perf", "security",
+        "chore", "docs", "test", "setup", "infra"
+    ];
     in-out property <int> type-index: 0;
     in-out property <string> edit-milestone: "";
+    in-out property <string> edit-deps: "";
+    in-out property <string> edit-ref-adrs: "";
+    in-out property <string> edit-ref-prds: "";
+    in-out property <string> edit-ref-docs: "";
     in-out property <string> edit-body: "";
+    in-out property <bool> more-open: false;
+    in property <string> dep-warning: "";
+    in property <string> security-warning: "";
+    in property <bool> security-blocked: false;
     in property <string> error-message: "";
 
-    callback confirm(string);
+    callback confirm(string, string, string);
     callback cancel();
+    callback deps-edited(string);
+    callback type-changed(string);
 
     background: #00000066;
 
+    pure function can-submit() -> bool {
+        edit-title != "" && !security-blocked
+    }
+
     Rectangle {
         width: 560px;
-        height: 560px;
+        height: 640px;
         border-radius: 10px;
         background: Palette.background;
         border-width: 1px;
         border-color: Palette.border;
 
         VerticalBox {
-            padding: 24px;
-            spacing: 12px;
+            padding: 20px;
+            spacing: 8px;
 
             HorizontalBox {
                 spacing: 8px;
                 alignment: space-between;
                 Text {
-                    text: ticket-id;
-                    font-size: 12px;
-                    color: Palette.foreground.transparentize(0.4);
+                    text: is-create ? "New Backlog Item" : "Edit ticket";
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Palette.foreground;
                     vertical-alignment: center;
                 }
                 Text {
-                    text: ticket-status;
-                    font-size: 11px;
-                    color: Palette.foreground.transparentize(0.3);
+                    text: "ID: " + ticket-id;
+                    font-size: 12px;
+                    color: Palette.foreground.transparentize(0.4);
                     vertical-alignment: center;
                 }
             }
@@ -516,27 +451,118 @@ component EditItemDialog inherits Rectangle {
             LineEdit {
                 placeholder-text: "Title";
                 text <=> edit-title;
+                accepted => {
+                    if can-submit() {
+                        confirm(status-field.selected(), priority-field.selected(), type-field.selected());
+                    }
+                }
             }
 
-            status-field := StatusField {
-                status-model: status-model;
-                status-index <=> status-index;
+            status-field := EnumField {
+                label: "Status";
+                model: status-model;
+                selected-index <=> status-index;
             }
 
             HorizontalBox {
                 spacing: 8px;
 
-                ComboBox {
-                    model: ["must", "should", "could"];
-                    current-index <=> priority-index;
+                priority-field := EnumField {
+                    horizontal-stretch: 1;
+                    label: "Priority";
+                    model: priority-model;
+                    selected-index <=> priority-index;
                 }
-                ComboBox {
-                    model: ["feature", "bug", "refactor", "perf", "security", "chore", "docs", "test", "setup", "infra"];
-                    current-index <=> type-index;
+                type-field := EnumField {
+                    horizontal-stretch: 1;
+                    label: "Type";
+                    model: type-model;
+                    selected-index <=> type-index;
+                    changed(text) => { type-changed(text); }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 4px;
+                    Text {
+                        text: "Milestone";
+                        font-size: 11px;
+                        color: Palette.foreground.transparentize(0.4);
+                    }
+                    LineEdit {
+                        placeholder-text: "e.g. M1";
+                        text <=> edit-milestone;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Dependencies (comma-separated IDs)";
+                    font-size: 11px;
+                    color: Palette.foreground.transparentize(0.4);
                 }
                 LineEdit {
-                    placeholder-text: "Milestone (e.g. M1)";
-                    text <=> edit-milestone;
+                    placeholder-text: "SB-005, SB-006";
+                    text <=> edit-deps;
+                    edited => { deps-edited(edit-deps); }
+                }
+                if dep-warning != "" : Text {
+                    text: dep-warning;
+                    font-size: 11px;
+                    color: #c9a227;
+                    wrap: word-wrap;
+                }
+            }
+
+            TouchArea {
+                height: 22px;
+                clicked => { more-open = !more-open; }
+                Text {
+                    text: more-open ? "▾ More (references)" : "▸ More (references)";
+                    font-size: 12px;
+                    color: Palette.foreground.transparentize(0.25);
+                    vertical-alignment: center;
+                }
+            }
+
+            if more-open : VerticalLayout {
+                spacing: 6px;
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "ADR references";
+                        font-size: 11px;
+                        color: Palette.foreground.transparentize(0.4);
+                    }
+                    LineEdit {
+                        placeholder-text: "0001-foo.md, 0002-bar.md";
+                        text <=> edit-ref-adrs;
+                    }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "PRD references";
+                        font-size: 11px;
+                        color: Palette.foreground.transparentize(0.4);
+                    }
+                    LineEdit {
+                        placeholder-text: "prd-name.md";
+                        text <=> edit-ref-prds;
+                    }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "Doc references";
+                        font-size: 11px;
+                        color: Palette.foreground.transparentize(0.4);
+                    }
+                    LineEdit {
+                        placeholder-text: "backlog/spec.md";
+                        text <=> edit-ref-docs;
+                    }
                 }
             }
 
@@ -551,10 +577,18 @@ component EditItemDialog inherits Rectangle {
                 vertical-stretch: 1;
             }
 
+            if security-warning != "" : Text {
+                text: security-warning;
+                font-size: 11px;
+                color: #e05252;
+                wrap: word-wrap;
+            }
+
             if error-message != "" : Text {
                 text: error-message;
                 font-size: 11px;
                 color: #e05252;
+                wrap: word-wrap;
             }
 
             HorizontalBox {
@@ -566,14 +600,17 @@ component EditItemDialog inherits Rectangle {
                     clicked => { cancel(); }
                 }
                 AppButton {
-                    label: "Save";
+                    label: is-create ? "Create" : "Save";
                     primary: true;
-                    enabled: edit-title != "";
-                    clicked => { confirm(status-field.selected-status()); }
+                    enabled: can-submit();
+                    clicked => {
+                        confirm(status-field.selected(), priority-field.selected(), type-field.selected());
+                    }
                 }
             }
         }
     }
+
 }
 
 component DragGhost inherits Rectangle {
@@ -1046,11 +1083,18 @@ export component AppWindow inherits Window {
         floor(ms-rel-x(x) / 310px)
     }
 
+    // --- Shared create/edit ticket dialog (SB-019) ---
     in-out property <bool> dialog-visible: false;
+    in-out property <bool> dialog-is-create: false;
+    // Kept for UI tests that still set the create-mode title via this name.
     in-out property <string> dialog-title: "";
     in-out property <int> dialog-priority-index: 0;
     in property <string> dialog-next-id: "";
     in property <string> dialog-error: "";
+    in property <string> dialog-dep-warning: "";
+    in property <string> dialog-security-warning: "";
+    in property <bool> dialog-security-blocked: false;
+    in-out property <bool> dialog-more-open: false;
 
     // --- Board scroll state (tracks the outer board ScrollView offsets) ---
     // board-scroll-x is in-out so the drag tests can set a horizontal offset (AC6).
@@ -1073,32 +1117,42 @@ export component AppWindow inherits Window {
     private property <length> drag-threshold: 5px;
     in-out property <string> drag-hover-col: ""; // in-out so the drag tests can read it
 
-    // --- Edit dialog state ---
-    in-out property <bool> edit-visible: false;
+    // --- Ticket dialog field state (shared by create and edit) ---
     in-out property <string> edit-id: "";
-    in-out property <string> edit-status: "";
     in-out property <string> edit-title: "";
-    // Status ComboBox model — seven board statuses, or raw value prepended when unknown.
+    // ComboBox models — known values, or raw value prepended when unknown.
     in-out property <[string]> edit-status-model: [
         "OPEN", "READY", "ON-HOLD", "IN_PROGRESS",
         "AWAITING_OPERATOR", "CANCELED", "DONE"
     ];
     in-out property <int> edit-status-index: 0;
-    in-out property <int> edit-priority-index: 0;   // index into ["must","should","could"]
-    in-out property <int> edit-type-index: 0;        // index into ["feature","bug","refactor","perf","security","chore","docs","test","setup","infra"]
+    in-out property <[string]> edit-priority-model: ["must", "should", "could"];
+    in-out property <int> edit-priority-index: 0;
+    in-out property <[string]> edit-type-model: [
+        "feature", "bug", "refactor", "perf", "security",
+        "chore", "docs", "test", "setup", "infra"
+    ];
+    in-out property <int> edit-type-index: 0;
     in-out property <string> edit-milestone: "";
+    in-out property <string> edit-deps: "";
+    in-out property <string> edit-ref-adrs: "";
+    in-out property <string> edit-ref-prds: "";
+    in-out property <string> edit-ref-docs: "";
     in-out property <string> edit-body: "";
     in property <string> edit-error: "";
 
     callback new-item-requested();
-    callback new-item-confirmed(string, string);
+    // (title, status, priority, type, milestone, deps, adrs, prds, docs, body)
+    callback new-item-confirmed(string, string, string, string, string, string, string, string, string, string);
     callback new-item-cancelled();
     callback reorder-ticket(string, string, string);
     callback drag-started-rust(string);
     callback card-clicked(string);
-    // (id, title, priority-index, type-index, milestone, body, status)
-    callback edit-confirmed(string, string, int, int, string, string, string);
+    // (id, title, status, priority, type, milestone, deps, adrs, prds, docs, body)
+    callback edit-confirmed(string, string, string, string, string, string, string, string, string, string, string);
     callback edit-cancelled();
+    callback dialog-deps-edited(string);
+    callback dialog-type-changed(string);
 
     in property <TicketData> drag-ghost-ticket: { id: "", title: "", status: "", priority: "", ticket-type: "", milestone: "", body: "", priority-colour: #aaaaaa, broken: false, file: "", error: "" };
 
@@ -1305,8 +1359,8 @@ export component AppWindow inherits Window {
                 label: "+ New Item";
                 primary: true;
                 clicked => {
-                    dialog-title = "";
-                    dialog-priority-index = 0;
+                    dialog-is-create = true;
+                    dialog-more-open = false;
                     dialog-visible = true;
                     new-item-requested();
                 }
@@ -1536,40 +1590,55 @@ export component AppWindow inherits Window {
         pos-y: drag-y;
     }
 
-    if dialog-visible : NewItemDialog {
+    if dialog-visible : TicketDialog {
         width: 100%;
         height: 100%;
-        next-id: dialog-next-id;
-        new-title <=> dialog-title;
-        new-priority-index <=> dialog-priority-index;
-        error-message: dialog-error;
-        confirm => { new-item-confirmed(dialog-title, self.priority-value()); }
-        cancel => { dialog-visible = false; new-item-cancelled(); }
-    }
-
-    if edit-visible : EditItemDialog {
-        width: 100%;
-        height: 100%;
-        ticket-id: edit-id;
-        ticket-status: edit-status;
+        is-create: dialog-is-create;
+        ticket-id: dialog-is-create ? dialog-next-id : edit-id;
         ticket-broken: edit-broken;
         ticket-file: edit-file;
         ticket-error: edit-parse-error;
         edit-title <=> edit-title;
         status-model: edit-status-model;
         status-index <=> edit-status-index;
+        priority-model: edit-priority-model;
         priority-index <=> edit-priority-index;
+        type-model: edit-type-model;
         type-index <=> edit-type-index;
         edit-milestone <=> edit-milestone;
+        edit-deps <=> edit-deps;
+        edit-ref-adrs <=> edit-ref-adrs;
+        edit-ref-prds <=> edit-ref-prds;
+        edit-ref-docs <=> edit-ref-docs;
         edit-body <=> edit-body;
-        error-message: edit-error;
-        confirm(chosen-status) => {
-            edit-confirmed(edit-id, edit-title, edit-priority-index, edit-type-index, edit-milestone, edit-body, chosen-status);
+        more-open <=> dialog-more-open;
+        dep-warning: dialog-dep-warning;
+        security-warning: dialog-security-warning;
+        security-blocked: dialog-security-blocked;
+        error-message: dialog-is-create ? dialog-error : edit-error;
+        confirm(chosen-status, chosen-priority, chosen-type) => {
+            if dialog-is-create {
+                new-item-confirmed(
+                    edit-title, chosen-status, chosen-priority, chosen-type,
+                    edit-milestone, edit-deps, edit-ref-adrs, edit-ref-prds, edit-ref-docs, edit-body
+                );
+            } else {
+                edit-confirmed(
+                    edit-id, edit-title, chosen-status, chosen-priority, chosen-type,
+                    edit-milestone, edit-deps, edit-ref-adrs, edit-ref-prds, edit-ref-docs, edit-body
+                );
+            }
         }
         cancel => {
-            edit-visible = false;
-            edit-cancelled();
+            dialog-visible = false;
+            if dialog-is-create {
+                new-item-cancelled();
+            } else {
+                edit-cancelled();
+            }
         }
+        deps-edited(text) => { dialog-deps-edited(text); }
+        type-changed(text) => { dialog-type-changed(text); }
     }
 
     if confirm-close-visible : ConfirmDialog {
