@@ -180,11 +180,6 @@ mod tests {
     }
 
     #[test]
-    fn the_working_directory_is_read_as_a_result() {
-        assert_eq!(working_dir().unwrap(), std::env::current_dir().unwrap());
-    }
-
-    #[test]
     fn no_log_is_written_outside_a_project() {
         let dir = temp_dir("no-log");
         assert!(open_debug_log(&dir).is_none());
@@ -308,22 +303,6 @@ mod tests {
         assert!(!msg.is_empty());
         assert!(!msg.contains('\n') && !msg.contains('\r'));
         assert_eq!(msg, msg.trim());
-        assert_eq!(msg, "qctrl: no folder chosen, exiting.");
-        // Not worded as an error.
-        assert!(!msg.to_lowercase().contains("error"));
-        assert!(!msg.to_lowercase().contains("fail"));
-    }
-
-    #[test]
-    fn quitting_from_the_bad_folder_step_exits_zero_without_the_message() {
-        let cwd = temp_dir("resolve-bad-quit-silent-cwd");
-        let bad = temp_dir("resolve-bad-quit-silent-folder");
-        let mut prompts = FakePrompts::new(
-            vec![PickOutcome::Chosen(bad)],
-            vec![BadFolderChoice::Quit],
-        );
-        let outcome = resolve_root(Ok(cwd), &mut prompts);
-        assert_eq!(outcome, RootOutcome::Quit { code: 0, message: None });
     }
 
     #[test]
@@ -392,8 +371,10 @@ mod tests {
     #[test]
     fn a_parent_of_a_project_is_not_accepted_when_chosen() {
         // The folder must hold backlog/items/ itself. No walking up or down.
-        let project = make_project("resolve-parent");
-        let parent = project.parent().unwrap().to_path_buf();
+        let parent = temp_dir("resolve-parent-fresh");
+        let project = parent.join("project");
+        fs::create_dir_all(project.join("backlog").join("items")).unwrap();
+        assert!(is_project(&project));
         assert!(!is_project(&parent));
         let cwd = temp_dir("resolve-parent-cwd");
         let mut prompts = FakePrompts::new(

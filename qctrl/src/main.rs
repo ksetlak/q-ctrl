@@ -74,9 +74,12 @@ fn main() {
     // Resolve the final project root first. The debug log lives in that root
     // and env_logger can only be initialised once, so nothing is logged or
     // created before the root is final. A quit here leaves no log file.
-    let working_dir = working_dir();
+    // No logger is installed yet, on purpose: the quit message must stay the
+    // only line on stderr, and the dialog library's own log output would add
+    // lines.
+    let cwd = working_dir();
     let mut prompts = DialogPrompts;
-    let root = match resolve_root(working_dir, &mut prompts) {
+    let root = match resolve_root(cwd, &mut prompts) {
         RootOutcome::Project(root) => root,
         RootOutcome::Quit { code, message } => {
             if let Some(message) = message {
