@@ -152,10 +152,12 @@ fn dragging_in_the_milestones_view() {
 
     board_switch(&app);
     board_drops(&app);
-    board_autoscroll(&app);
-    new_item_enter(&app);
+    // Click-vs-drag before column auto-scroll: SB-033 leaves each column's
+    // viewport scrolled, which can hide a single card from ElementHandle.
     board_click_vs_drag(&app);
     milestones_click_vs_drag(&app);
+    board_autoscroll(&app);
+    new_item_enter(&app);
 }
 
 fn board_ticket(id: &str, status: &str, milestone: Option<&str>) -> crate::ticket::Ticket {
@@ -302,6 +304,7 @@ fn board_autoscroll(app: &AppWindow) {
     win.set_size(slint::LogicalSize::new(1800.0, 800.0));
     app.set_view(0);
     app.set_board_all(true);
+    app.set_board_scroll_x(0.0);
     let statuses = ["OPEN", "READY", "ON-HOLD", "IN_PROGRESS", "AWAITING_OPERATOR", "CANCELED", "DONE"];
     let mut tickets = Vec::new();
     for (k, status) in statuses.iter().enumerate() {
@@ -717,6 +720,9 @@ fn board_click_vs_drag(app: &AppWindow) {
     let win = app.window();
     app.set_view(0);
     app.set_board_all(true);
+    app.set_board_scroll_x(0.0);
+    // Preferred open width fits all seven columns (SB-013).
+    win.set_size(slint::LogicalSize::new(1800.0, 800.0));
     let statuses = ["OPEN", "READY", "ON-HOLD", "IN_PROGRESS", "AWAITING_OPERATOR", "CANCELED", "DONE"];
     let ids: Vec<String> = (1..=7).map(|i| format!("C-{i}")).collect();
     let tickets: Vec<_> = ids.iter().zip(statuses).map(|(id, st)| board_ticket(id, st, Some("M1"))).collect();
@@ -748,12 +754,10 @@ fn board_click_vs_drag(app: &AppWindow) {
         cards
     };
 
-    // A window wide enough for all seven columns.
-    win.set_size(slint::LogicalSize::new(2600.0, 800.0));
     let cards = cards_now(app);
     assert_eq!(cards.len(), 7, "seven cards: {cards:?}");
     for (i, card) in cards.iter().enumerate() {
-        assert!(card.0 + card.2 < 2600.0, "card {i} is inside the window: {cards:?}");
+        assert!(card.0 + card.2 < 1800.0, "card {i} is inside the window: {cards:?}");
         check_card(app, &clicks, &drops, &ids[i], *card, &format!("column {}", statuses[i]));
     }
 
@@ -768,6 +772,8 @@ fn board_click_vs_drag(app: &AppWindow) {
     for (k, card) in cards.iter().enumerate() {
         check_card(app, &clicks, &drops, &ids[3 + k], *card, &format!("scrolled, column {}", statuses[3 + k]));
     }
+    app.set_board_scroll_x(0.0);
+    win.set_size(slint::LogicalSize::new(1800.0, 800.0));
 }
 
 /// Click and drag in the milestones view.
