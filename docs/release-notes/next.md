@@ -13,6 +13,7 @@ Write for people who download the binary: one plain sentence per item, no intern
 - In the New Backlog Item dialog, pressing Enter in the title field creates the ticket when Create is enabled. <!-- SB-034 -->
 - Cards only start dragging after you move the pointer a little from where you pressed; a plain click still opens the edit dialog. <!-- SB-016 -->
 - While dragging a card, holding the pointer near the left or right edge of the board or Milestones view scrolls horizontally so you can drop on off-screen columns. <!-- SB-022 -->
+- Ticket titles with quotes and other special characters are stored as valid YAML; a file that still cannot be parsed stays visible and flagged. <!-- SB-035 -->
 
 ## Known limits
 
