@@ -30,6 +30,8 @@ component TicketCard inherits Rectangle {
     callback card-pressed(string, length, length);
     callback card-moved(length, length);
     callback card-released(length, length, string);
+    // OS aborted the gesture (focus loss, pointer stolen, …). Not a click or a drop.
+    callback card-cancelled();
 
     border-radius: 6px;
     border-width: 1px;
@@ -105,12 +107,14 @@ component TicketCard inherits Rectangle {
                     self.mouse-x + root.absolute-position.x,
                     self.mouse-y + root.absolute-position.y
                 );
-            } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+            } else if e.kind == PointerEventKind.up {
                 card-released(
                     self.mouse-x + root.absolute-position.x,
                     self.mouse-y + root.absolute-position.y,
                     "" // after-id is filled in by KanbanColumn's forwarding handler
                 );
+            } else if e.kind == PointerEventKind.cancel {
+                card-cancelled();
             }
         }
     }
@@ -210,8 +214,22 @@ component KanbanColumn inherits Rectangle {
     }
 
     pure function card-slot-height() -> length { 88px + 6px }
-    pure function drop-index() -> int {
+
+    // The slot the cursor is in, counted over all cards including the dragged one.
+    pure function raw-drop-index() -> int {
         max(0, min(tickets.length, floor(local-y / card-slot-height())))
+    }
+
+    // The landing slot as an index into `tickets`, with the dragged card ignored
+    // (SB-023): the slots directly above and below the dragged card fold onto the
+    // dragged card's own slot, so dropping a card next to itself lands it where it
+    // already is. after-id() and the drop-indicator rectangles below all use this,
+    // so the indicator always shows the gap the emitted after-id points after.
+    pure function drop-index() -> int {
+        raw-drop-index()
+            + (dragged-id != "" && raw-drop-index() >= 1 && tickets[raw-drop-index() - 1].id == dragged-id ? -1
+               : dragged-id != "" && raw-drop-index() + 1 < tickets.length && tickets[raw-drop-index() + 1].id == dragged-id ? 1
+               : 0)
     }
     pure public function after-id() -> string {
         drop-index() == 0 ? "" : tickets[drop-index() - 1].id
@@ -221,6 +239,7 @@ component KanbanColumn inherits Rectangle {
     callback card-moved(length, length);
     // Third arg is the after-id computed at drop time.
     callback card-released(length, length, string);
+    callback card-cancelled();
 
     width: 220px;
     border-radius: 8px;
@@ -282,6 +301,7 @@ component KanbanColumn inherits Rectangle {
                         card-pressed(id, ax, ay) => { root.card-pressed(id, ax, ay); }
                         card-moved(ax, ay)        => { root.card-moved(ax, ay); }
                         card-released(ax, ay)     => { root.card-released(ax, ay, root.after-id()); }
+                        card-cancelled()          => { root.card-cancelled(); }
                     }
 
                     if is-hover && dragged-id != "" && drop-index() == i + 1 : Rectangle {
@@ -583,6 +603,7 @@ component MilestoneCard inherits Rectangle {
     callback card-pressed(string, length, length);
     callback card-moved(length, length);
     callback card-released(length, length);
+    callback card-cancelled();
     callback open(string);
 
     height: 52px;
@@ -638,11 +659,13 @@ component MilestoneCard inherits Rectangle {
                         self.mouse-x + root.absolute-position.x,
                         self.mouse-y + root.absolute-position.y
                     );
-                } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                } else if e.kind == PointerEventKind.up {
                     card-released(
                         self.mouse-x + root.absolute-position.x,
                         self.mouse-y + root.absolute-position.y
                     );
+                } else if e.kind == PointerEventKind.cancel {
+                    card-cancelled();
                 }
             }
         }
@@ -664,6 +687,7 @@ component MilestoneColumn inherits Rectangle {
     callback card-pressed(string, length, length);
     callback card-moved(length, length);
     callback card-released(length, length);
+    callback card-cancelled();
     callback open(string);
     callback close-requested();
     callback reopen-requested();
@@ -789,6 +813,7 @@ component MilestoneColumn inherits Rectangle {
                     card-pressed(id, ax, ay) => { root.card-pressed(id, ax, ay); }
                     card-moved(ax, ay)       => { root.card-moved(ax, ay); }
                     card-released(ax, ay)    => { root.card-released(ax, ay); }
+                    card-cancelled()         => { root.card-cancelled(); }
                     open(id)                 => { root.open(id); }
                 } }
 
@@ -1144,6 +1169,15 @@ export component AppWindow inherits Window {
         press-id = "";
     }
 
+    // PointerEventKind.cancel: the OS aborted the gesture. Clear drag state only —
+    // no edit dialog, no reorder / milestone write (SB-016).
+    function drag-cancelled() {
+        press-id = "";
+        drag-id = "";
+        drag-hover-col = "";
+        ms-hover-index = -1;
+    }
+
     pure function col-drag-y(y: length) -> length {
         y - 72px - 36px
     }
@@ -1353,6 +1387,7 @@ export component AppWindow inherits Window {
                     card-pressed(id, ax, ay)     => { drag-press(id, ax, ay); }
                     card-moved(ax, ay)           => { board-drag-moved(ax, ay); }
                     card-released(ax, ay, after) => { board-drag-released(ax, ay); }
+                    card-cancelled()              => { drag-cancelled(); }
                 }
                 col-ready := KanbanColumn {
                     column-title: "READY";             tickets: tickets-ready;
@@ -1360,6 +1395,7 @@ export component AppWindow inherits Window {
                     card-pressed(id, ax, ay)     => { drag-press(id, ax, ay); }
                     card-moved(ax, ay)           => { board-drag-moved(ax, ay); }
                     card-released(ax, ay, after) => { board-drag-released(ax, ay); }
+                    card-cancelled()              => { drag-cancelled(); }
                 }
                 col-onhold := KanbanColumn {
                     column-title: "ON-HOLD";           tickets: tickets-on-hold;
@@ -1367,6 +1403,7 @@ export component AppWindow inherits Window {
                     card-pressed(id, ax, ay)     => { drag-press(id, ax, ay); }
                     card-moved(ax, ay)           => { board-drag-moved(ax, ay); }
                     card-released(ax, ay, after) => { board-drag-released(ax, ay); }
+                    card-cancelled()              => { drag-cancelled(); }
                 }
                 col-inprogress := KanbanColumn {
                     column-title: "IN PROGRESS";       tickets: tickets-in-progress;
@@ -1374,6 +1411,7 @@ export component AppWindow inherits Window {
                     card-pressed(id, ax, ay)     => { drag-press(id, ax, ay); }
                     card-moved(ax, ay)           => { board-drag-moved(ax, ay); }
                     card-released(ax, ay, after) => { board-drag-released(ax, ay); }
+                    card-cancelled()              => { drag-cancelled(); }
                 }
                 col-awaiting := KanbanColumn {
                     column-title: "AWAITING OPERATOR"; tickets: tickets-awaiting;
@@ -1381,6 +1419,7 @@ export component AppWindow inherits Window {
                     card-pressed(id, ax, ay)     => { drag-press(id, ax, ay); }
                     card-moved(ax, ay)           => { board-drag-moved(ax, ay); }
                     card-released(ax, ay, after) => { board-drag-released(ax, ay); }
+                    card-cancelled()              => { drag-cancelled(); }
                 }
                 col-canceled := KanbanColumn {
                     column-title: "CANCELED";          tickets: tickets-canceled;
@@ -1388,6 +1427,7 @@ export component AppWindow inherits Window {
                     card-pressed(id, ax, ay)     => { drag-press(id, ax, ay); }
                     card-moved(ax, ay)           => { board-drag-moved(ax, ay); }
                     card-released(ax, ay, after) => { board-drag-released(ax, ay); }
+                    card-cancelled()              => { drag-cancelled(); }
                 }
                 col-done := KanbanColumn {
                     column-title: "DONE";              tickets: tickets-done;
@@ -1395,6 +1435,7 @@ export component AppWindow inherits Window {
                     card-pressed(id, ax, ay)     => { drag-press(id, ax, ay); }
                     card-moved(ax, ay)           => { board-drag-moved(ax, ay); }
                     card-released(ax, ay, after) => { board-drag-released(ax, ay); }
+                    card-cancelled()              => { drag-cancelled(); }
                 }
             }
         }
@@ -1418,6 +1459,7 @@ export component AppWindow inherits Window {
                     card-pressed(id, ax, ay) => { drag-press(id, ax, ay); }
                     card-moved(ax, ay)       => { ms-drag-moved(ax, ay); }
                     card-released(ax, ay)    => { ms-drag-released(ax, ay); }
+                    card-cancelled()         => { drag-cancelled(); }
                     open(id) => { card-clicked(id); }
                     close-requested => { confirm-close-name = m.name; confirm-close-visible = true; }
                     reopen-requested => { reopen-milestone(m.name); }
