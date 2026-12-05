@@ -856,6 +856,24 @@ pub fn place_in_column(after_id: &str, dragged_id: &str, column_tickets: &[Ticke
     writes
 }
 
+/// Move a ticket to `new_status` at the bottom of that column — the same disk
+/// write as dragging the card onto the last position in the column. Used by
+/// the edit-dialog status drop-down.
+pub fn apply_status_change(
+    items_dir: &Path,
+    ticket_id: &str,
+    new_status: &str,
+    all_tickets: &[Ticket],
+) -> Result<f64, String> {
+    let column_tickets: Vec<Ticket> = all_tickets
+        .iter()
+        .filter(|t| t.frontmatter.status.eq_ignore_ascii_case(new_status))
+        .cloned()
+        .collect();
+    let after_id = last_in_column(&column_tickets);
+    apply_drop(items_dir, ticket_id, &after_id, new_status, &column_tickets)
+}
+
 /// Place a ticket in a column and save the result: the ticket's own file gets
 /// its new status and order, and any other file whose order has to change gets
 /// that too. Returns the order written for the dragged ticket.
@@ -1342,6 +1360,42 @@ mod tests {
         assert_eq!(order_of(&dir, "B-1"), Some(1.5));
         assert_eq!(parse_ticket(&dir.join("B-1.md")).unwrap().frontmatter.status, "READY");
         assert_ne!(snapshot(&dir), before);
+    }
+
+    /// File contents only (no mtimes), sorted by name — for comparing two dirs.
+    fn contents_snapshot(dir: &Path) -> Vec<(String, String)> {
+        snapshot(dir)
+            .into_iter()
+            .map(|(name, content, _)| (name, content))
+            .collect()
+    }
+
+    #[test]
+    fn edit_dialog_status_change_matches_drag_to_column_bottom() {
+        // Same starting board in two dirs: dialog path vs drag-to-bottom path.
+        let dialog = temp_dir("sb020-dialog");
+        let drag = temp_dir("sb020-drag");
+        for dir in [&dialog, &drag] {
+            write_ordered(dir, "A-1", "READY", Some("1.0"));
+            write_ordered(dir, "A-2", "READY", Some("2.0"));
+            write_ordered(dir, "B-1", "OPEN", Some("3.0"));
+            write_ordered(dir, "B-2", "OPEN", Some("4.0"));
+        }
+
+        let all = load_tickets(&dialog);
+        apply_status_change(&dialog, "B-1", "READY", &all).unwrap();
+
+        let ready = column(&drag, "READY");
+        let after_id = last_in_column(&ready);
+        apply_drop(&drag, "B-1", &after_id, "READY", &ready).unwrap();
+
+        assert_eq!(contents_snapshot(&dialog), contents_snapshot(&drag));
+        assert_eq!(
+            ids(&column(&dialog, "READY")),
+            vec!["A-1", "A-2", "B-1"]
+        );
+        assert_eq!(parse_ticket(&dialog.join("B-1.md")).unwrap().frontmatter.status, "READY");
+        assert!(order_of(&dialog, "B-1").is_some());
     }
 
     fn template_file(dir: &Path) -> std::path::PathBuf {

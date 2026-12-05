@@ -15,6 +15,7 @@ Write for people who download the binary: one plain sentence per item, no intern
 - Dropping a card on or next to its own slot leaves it where it is, and a true no-op does not rewrite ticket files. <!-- SB-023 -->
 - While dragging a card, holding the pointer near the left or right edge of the board or Milestones view scrolls horizontally so you can drop on off-screen columns. <!-- SB-022 -->
 - Ticket titles with quotes and other special characters are stored as valid YAML; a file that still cannot be parsed stays visible and flagged. <!-- SB-035 -->
+- The edit dialog has a Status drop-down; choosing a different status moves the card to that column at the bottom, the same as a drag. <!-- SB-020 -->
 
 ## Known limits
 

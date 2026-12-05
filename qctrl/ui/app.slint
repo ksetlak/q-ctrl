@@ -402,6 +402,34 @@ component NewItemDialog inherits Rectangle {
     }
 }
 
+// Status drop-down for edit (and later create) dialogs. The model is the seven
+// board statuses, optionally with a non-canonical file value prepended so the
+// operator sees the raw status instead of a silent remapping.
+component StatusField inherits VerticalLayout {
+    in property <[string]> status-model: [
+        "OPEN", "READY", "ON-HOLD", "IN_PROGRESS",
+        "AWAITING_OPERATOR", "CANCELED", "DONE"
+    ];
+    in-out property <int> status-index: 0;
+
+    spacing: 4px;
+
+    Text {
+        text: "Status";
+        font-size: 11px;
+        color: Palette.foreground.transparentize(0.4);
+    }
+    ComboBox {
+        model: status-model;
+        current-index <=> status-index;
+    }
+
+    pure public function selected-status() -> string {
+        status-index < 0 || status-index >= status-model.length ? "" :
+            status-model[status-index]
+    }
+}
+
 component EditItemDialog inherits Rectangle {
     in property <string> ticket-id: "";
     in property <string> ticket-status: "";
@@ -410,20 +438,25 @@ component EditItemDialog inherits Rectangle {
     in property <string> ticket-file: "";
     in property <string> ticket-error: "";
     in-out property <string> edit-title: "";
+    in property <[string]> status-model: [
+        "OPEN", "READY", "ON-HOLD", "IN_PROGRESS",
+        "AWAITING_OPERATOR", "CANCELED", "DONE"
+    ];
+    in-out property <int> status-index: 0;
     in-out property <int> priority-index: 0;
     in-out property <int> type-index: 0;
     in-out property <string> edit-milestone: "";
     in-out property <string> edit-body: "";
     in property <string> error-message: "";
 
-    callback confirm();
+    callback confirm(string);
     callback cancel();
 
     background: #00000066;
 
     Rectangle {
         width: 560px;
-        height: 520px;
+        height: 560px;
         border-radius: 10px;
         background: Palette.background;
         border-width: 1px;
@@ -485,6 +518,11 @@ component EditItemDialog inherits Rectangle {
                 text <=> edit-title;
             }
 
+            status-field := StatusField {
+                status-model: status-model;
+                status-index <=> status-index;
+            }
+
             HorizontalBox {
                 spacing: 8px;
 
@@ -531,7 +569,7 @@ component EditItemDialog inherits Rectangle {
                     label: "Save";
                     primary: true;
                     enabled: edit-title != "";
-                    clicked => { confirm(); }
+                    clicked => { confirm(status-field.selected-status()); }
                 }
             }
         }
@@ -1040,6 +1078,12 @@ export component AppWindow inherits Window {
     in-out property <string> edit-id: "";
     in-out property <string> edit-status: "";
     in-out property <string> edit-title: "";
+    // Status ComboBox model — seven board statuses, or raw value prepended when unknown.
+    in-out property <[string]> edit-status-model: [
+        "OPEN", "READY", "ON-HOLD", "IN_PROGRESS",
+        "AWAITING_OPERATOR", "CANCELED", "DONE"
+    ];
+    in-out property <int> edit-status-index: 0;
     in-out property <int> edit-priority-index: 0;   // index into ["must","should","could"]
     in-out property <int> edit-type-index: 0;        // index into ["feature","bug","refactor","perf","security","chore","docs","test","setup","infra"]
     in-out property <string> edit-milestone: "";
@@ -1052,8 +1096,8 @@ export component AppWindow inherits Window {
     callback reorder-ticket(string, string, string);
     callback drag-started-rust(string);
     callback card-clicked(string);
-    // (id, title, priority-index, type-index, milestone, body)
-    callback edit-confirmed(string, string, int, int, string, string);
+    // (id, title, priority-index, type-index, milestone, body, status)
+    callback edit-confirmed(string, string, int, int, string, string, string);
     callback edit-cancelled();
 
     in property <TicketData> drag-ghost-ticket: { id: "", title: "", status: "", priority: "", ticket-type: "", milestone: "", body: "", priority-colour: #aaaaaa, broken: false, file: "", error: "" };
@@ -1512,13 +1556,15 @@ export component AppWindow inherits Window {
         ticket-file: edit-file;
         ticket-error: edit-parse-error;
         edit-title <=> edit-title;
+        status-model: edit-status-model;
+        status-index <=> edit-status-index;
         priority-index <=> edit-priority-index;
         type-index <=> edit-type-index;
         edit-milestone <=> edit-milestone;
         edit-body <=> edit-body;
         error-message: edit-error;
-        confirm => {
-            edit-confirmed(edit-id, edit-title, edit-priority-index, edit-type-index, edit-milestone, edit-body);
+        confirm(chosen-status) => {
+            edit-confirmed(edit-id, edit-title, edit-priority-index, edit-type-index, edit-milestone, edit-body, chosen-status);
         }
         cancel => {
             edit-visible = false;

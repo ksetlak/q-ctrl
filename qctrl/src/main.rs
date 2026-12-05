@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use prompts::DialogPrompts;
 use root::{open_debug_log, resolve_root, working_dir, RootOutcome};
 use ticket::{
-    apply_drop, create_ticket_in_column_with, load_all, next_ticket_id, repair_title, write_fields, EditFields,
-    NewTicketText, Ticket, UnreadableFile,
+    apply_drop, apply_status_change, create_ticket_in_column_with, load_all, next_ticket_id, repair_title,
+    write_fields, EditFields, NewTicketText, Ticket, UnreadableFile,
 };
 use log::{debug, info, warn};
 
@@ -46,7 +46,15 @@ fn to_ticket_data(t: &Ticket) -> TicketData {
 enum PendingAction {
     Reorder { dragged_id: String, after_id: String, column_status: String },
     MoveToMilestone { id: String, target: String },
-    Edit { id: String, title: String, priority_idx: i32, type_idx: i32, milestone: String, body: String },
+    Edit {
+        id: String,
+        title: String,
+        priority_idx: i32,
+        type_idx: i32,
+        milestone: String,
+        body: String,
+        status: String,
+    },
 }
 
 /// The ticket with this id, if it is flagged as having broken YAML.
@@ -515,6 +523,16 @@ fn main() {
     // Fixed model arrays — must match the ComboBox model order in app.slint exactly.
     const PRIORITY_MODEL: &[&str] = &["must", "should", "could"];
     const TYPE_MODEL: &[&str] = &["feature", "bug", "refactor", "perf", "security", "chore", "docs", "test", "setup", "infra"];
+    // Must match StatusField's default model / KNOWN_STATUSES order exactly.
+    const STATUS_MODEL: &[&str] = &[
+        "OPEN",
+        "READY",
+        "ON-HOLD",
+        "IN_PROGRESS",
+        "AWAITING_OPERATOR",
+        "CANCELED",
+        "DONE",
+    ];
 
     fn priority_index(s: &str) -> i32 {
         PRIORITY_MODEL.iter().position(|&v| v == s).unwrap_or(0) as i32
@@ -522,6 +540,20 @@ fn main() {
 
     fn type_index(s: &str) -> i32 {
         TYPE_MODEL.iter().position(|&v| v == s).unwrap_or(0) as i32
+    }
+
+    /// ComboBox model and selected index for a ticket's status. A non-canonical
+    /// value (wrong case or typo) is prepended so it shows as-is at index 0.
+    fn status_combo(current: &str) -> (slint::ModelRc<slint::SharedString>, i32) {
+        if let Some(idx) = STATUS_MODEL.iter().position(|&v| v == current) {
+            let items: Vec<slint::SharedString> = STATUS_MODEL.iter().map(|&s| s.into()).collect();
+            (slint::ModelRc::new(slint::VecModel::from(items)), idx as i32)
+        } else {
+            let mut items: Vec<slint::SharedString> = Vec::with_capacity(STATUS_MODEL.len() + 1);
+            items.push(current.into());
+            items.extend(STATUS_MODEL.iter().map(|&s| s.into()));
+            (slint::ModelRc::new(slint::VecModel::from(items)), 0)
+        }
     }
 
     // --- Card clicked: open edit dialog ---
@@ -535,9 +567,12 @@ fn main() {
             };
             let locked = tickets_c.lock().unwrap();
             if let Some(t) = locked.iter().find(|t| t.frontmatter.id == id.as_str()) {
+                let (status_model, status_idx) = status_combo(&t.frontmatter.status);
                 app.set_edit_id(t.frontmatter.id.clone().into());
                 app.set_edit_status(t.frontmatter.status.clone().into());
                 app.set_edit_title(t.frontmatter.title.clone().into());
+                app.set_edit_status_model(status_model);
+                app.set_edit_status_index(status_idx);
                 app.set_edit_priority_index(priority_index(&t.frontmatter.priority));
                 app.set_edit_type_index(type_index(&t.frontmatter.ticket_type));
                 app.set_edit_milestone(t.frontmatter.milestone.clone().unwrap_or_default().into());
@@ -551,14 +586,14 @@ fn main() {
         });
     }
 
-    // --- Edit confirmed: resolve indices → strings, write fields, reload board ---
+    // --- Edit confirmed: resolve indices → strings, write fields, maybe move status ---
     {
         let app_weak = app.as_weak();
         let items_dir_c = items_dir.clone();
         let tickets_c = tickets.clone();
         let milestones_path_c = milestones_path.clone();
         let pending_c = pending.clone();
-        app.on_edit_confirmed(move |id, title, priority_idx, type_idx, milestone, body| {
+        app.on_edit_confirmed(move |id, title, priority_idx, type_idx, milestone, body, status| {
             let app = match app_weak.upgrade() {
                 Some(a) => a,
                 None => return,
@@ -573,6 +608,7 @@ fn main() {
                     type_idx,
                     milestone: milestone.to_string(),
                     body: body.to_string(),
+                    status: status.to_string(),
                 };
                 offer_repair(&app, &pending_c, &t, action);
                 return;
@@ -587,17 +623,39 @@ fn main() {
                 milestone: milestone.to_string(),
                 body: body.to_string(),
             };
-            match write_fields(&path, &fields) {
-                Ok(()) => {
-                    info!("Edited ticket {} (priority={}, type={})", id, priority, ticket_type);
-                    reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
-                    app.set_edit_visible(false);
-                }
-                Err(e) => {
-                    warn!("Edit failed for {}: {}", id, e);
+            let original_status = tickets_c
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|t| t.frontmatter.id == id.as_str())
+                .map(|t| t.frontmatter.status.clone());
+            let status_changed = original_status.as_deref() != Some(status.as_str());
+
+            // Field edits first so a later status move sees the updated title etc.
+            if let Err(e) = write_fields(&path, &fields) {
+                warn!("Edit failed for {}: {}", id, e);
+                app.set_edit_error(e.into());
+                return;
+            }
+
+            if status_changed {
+                let locked = tickets_c.lock().unwrap();
+                let all = locked.clone();
+                drop(locked);
+                if let Err(e) = apply_status_change(&items_dir_c, id.as_str(), status.as_str(), &all) {
+                    warn!("Status change failed for {}: {}", id, e);
                     app.set_edit_error(e.into());
+                    return;
                 }
             }
+
+            info!(
+                "Edited ticket {} (priority={}, type={}, status={})",
+                id, priority, ticket_type, status
+            );
+            app.set_edit_status(status.clone());
+            reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
+            app.set_edit_visible(false);
         });
     }
 
@@ -642,7 +700,7 @@ fn main() {
                 PendingAction::MoveToMilestone { id, target } => {
                     app.invoke_move_to_milestone(id.into(), target.into());
                 }
-                PendingAction::Edit { id, title, priority_idx, type_idx, milestone, body } => {
+                PendingAction::Edit { id, title, priority_idx, type_idx, milestone, body, status } => {
                     app.invoke_edit_confirmed(
                         id.into(),
                         title.into(),
@@ -650,6 +708,7 @@ fn main() {
                         type_idx,
                         milestone.into(),
                         body.into(),
+                        status.into(),
                     );
                 }
             }
