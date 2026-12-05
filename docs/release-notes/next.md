@@ -12,6 +12,7 @@ Write for people who download the binary: one plain sentence per item, no intern
 - While dragging a card, hold near the top or bottom of a column to scroll its list so you can drop farther than the visible area. <!-- SB-033 -->
 - In the New Backlog Item dialog, pressing Enter in the title field creates the ticket when Create is enabled. <!-- SB-034 -->
 - Cards only start dragging after you move the pointer a little from where you pressed; a plain click still opens the edit dialog. If the system aborts the press, nothing opens and nothing is written. <!-- SB-016 -->
+- Dropping a card on or next to its own slot leaves it where it is, and a true no-op does not rewrite ticket files. <!-- SB-023 -->
 - While dragging a card, holding the pointer near the left or right edge of the board or Milestones view scrolls horizontally so you can drop on off-screen columns. <!-- SB-022 -->
 - Ticket titles with quotes and other special characters are stored as valid YAML; a file that still cannot be parsed stays visible and flagged. <!-- SB-035 -->
 

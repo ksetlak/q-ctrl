@@ -156,6 +156,7 @@ fn dragging_in_the_milestones_view() {
 
     board_switch(&app);
     board_drops(&app);
+    board_near_drops(&app);
     // Click-vs-drag before column auto-scroll: SB-033 leaves each column's
     // viewport scrolled, which can hide a single card from ElementHandle.
     board_click_vs_drag(&app);
@@ -298,6 +299,91 @@ fn board_drops(app: &AppWindow) {
             Some(s) => assert_eq!(got, vec![("A-1".to_string(), s.to_string())], "{label}: drop: {note}"),
             None => assert!(got.is_empty(), "{label}: nothing changes, got {got:?}: {note}"),
         }
+    }
+}
+
+/// Dropping a card at or near its own slot must emit the after-id of the slot
+/// it already occupies — own, just above and just below all give the same
+/// after-id — while a drop further away still emits a different one (SB-023).
+fn board_near_drops(app: &AppWindow) {
+    let win = app.window();
+    win.set_size(slint::LogicalSize::new(1800.0, 800.0));
+    app.set_view(0);
+    app.set_board_all(true);
+    app.set_board_scroll_x(0.0);
+    let tickets = vec![
+        board_ticket("A-1", "OPEN", Some("M1")),
+        board_ticket("A-2", "OPEN", Some("M1")),
+        board_ticket("A-3", "OPEN", Some("M1")),
+        board_ticket("A-4", "OPEN", Some("M1")),
+    ];
+    populate_board(app, &tickets, std::path::Path::new("/nonexistent/milestones.yaml"));
+
+    let drops: Rc<RefCell<Vec<(String, String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = drops.clone();
+    app.on_reorder_ticket(move |id, after, status| {
+        sink.borrow_mut().push((id.to_string(), after.to_string(), status.to_string()))
+    });
+    let weak = app.as_weak();
+    let all = tickets.clone();
+    app.on_drag_started_rust(move |id| {
+        if let Some(t) = all.iter().find(|t| t.frontmatter.id == id.as_str()) {
+            weak.unwrap().set_drag_ghost_ticket(to_ticket_data(t));
+        }
+    });
+
+    let rect = |e: &i_slint_backend_testing::ElementHandle| {
+        let (p, z) = (e.absolute_position(), e.size());
+        (p.x, p.y, z.width, z.height)
+    };
+    let mut cols: Vec<(f32, f32, f32, f32)> =
+        i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "KanbanColumn")
+            .map(|e| rect(&e))
+            .collect();
+    cols.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut cards: Vec<(f32, f32, f32, f32)> =
+        i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "TicketCard")
+            .map(|e| rect(&e))
+            .collect();
+    cards.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let note = format!("window {:?}, columns {:?}, cards {:?}", win.size(), cols, cards);
+    assert_eq!(cols.len(), 7, "all seven board columns are in the window: {note}");
+    assert_eq!(cards.len(), 4, "four cards, all in OPEN: {note}");
+
+    let open = cols[0];
+    let x = open.0 + open.2 / 2.0;
+    // The cards area starts 38px below the column top (see KanbanColumn).
+    assert!((cards[0].1 - open.1 - 38.0).abs() < 1.0, "cards start 38px down: {note}");
+    let top = cards[0].1;
+    let slot = cards[1].1 - cards[0].1; // 88px card + 6px spacing
+    assert!((slot - 94.0).abs() < 1.0, "one slot is 94px: {note}");
+
+    // (label, dragged card index, release y relative to the cards area, expected after-id)
+    let cases: [(&str, usize, f32, &str); 7] = [
+        ("own slot, middle card", 1, 94.0 + 86.0, "A-1"),
+        ("just above the middle card", 1, 86.0, "A-1"),
+        ("just below the middle card", 1, 2.0 * 94.0 + 2.0, "A-1"),
+        ("far below, middle of the fourth card", 1, 3.0 * 94.0 + 44.0, "A-3"),
+        ("top card dropped in the slot below", 0, 94.0 + 2.0, ""),
+        ("own slot, bottom card", 3, 3.0 * 94.0 + 86.0, "A-3"),
+        ("just above the bottom card", 3, 2.0 * 94.0 + 86.0, "A-3"),
+    ];
+    for (label, card, rel_y, expected_after) in cases {
+        let press_y = cards[card].1 + cards[card].3 / 2.0;
+        let release_y = top + rel_y;
+        let before = drops.borrow().len();
+        let dragged = format!("A-{}", card + 1);
+        press(app, x, press_y);
+        assert_eq!(app.get_drag_id(), dragged.as_str(), "{label}: picked up {dragged}: {note}");
+        pointer_to(app, x, release_y);
+        assert_eq!(app.get_drag_hover_col(), "OPEN", "{label}: hovering OPEN: {note}");
+        release(app, x, release_y);
+        let got: Vec<(String, String, String)> = drops.borrow()[before..].to_vec();
+        assert_eq!(
+            got,
+            vec![(dragged.clone(), expected_after.to_string(), "OPEN".to_string())],
+            "{label}: emitted (id, after, status): {note}"
+        );
     }
 }
 

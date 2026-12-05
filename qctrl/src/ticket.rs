@@ -752,8 +752,9 @@ pub fn write_fields(path: &Path, fields: &EditFields) -> Result<(), String> {
 /// Decide the order values to write when `dragged_id` is placed in a column.
 ///
 /// `after_id` is the ticket it should appear after, or "" for the top of the
-/// column. An id that isn't in the column means "at the bottom". The dragged
-/// ticket may or may not already be in `column_tickets`.
+/// column. An id that isn't in the column means "at the bottom". When
+/// `after_id` is the dragged ticket's own id, the card stays exactly where it
+/// is. The dragged ticket may or may not already be in `column_tickets`.
 ///
 /// The result lists `(ticket id, order)` pairs to write. It always contains
 /// the dragged ticket, so a placement made on the board never leaves a ticket
@@ -775,6 +776,16 @@ pub fn place_in_column(after_id: &str, dragged_id: &str, column_tickets: &[Ticke
     // Insert position: 0 is the top, k + 1 is just after others[k].
     let idx = if after_id.is_empty() {
         0
+    } else if after_id == dragged_id {
+        // "After itself" means the card stays where it is (SB-023): keep its
+        // current order and touch nothing else. A dragged id that is not in
+        // this column at all still falls through to the bottom.
+        if let Some(t) = column_tickets.iter().find(|t| t.frontmatter.id == dragged_id) {
+            if let Some(order) = t.frontmatter.order {
+                return vec![(dragged_id.to_string(), order)];
+            }
+        }
+        others.len()
     } else {
         others
             .iter()
@@ -868,6 +879,15 @@ pub fn apply_drop(
     if !dragged_path.exists() {
         return Err(format!("Ticket file not found: {:?}", dragged_path));
     }
+
+    // No-op guard (SB-023): a drop that would leave every file exactly as it is
+    // on disk — same status, and every computed order already the one the file
+    // holds, compared numerically so 2.0 == 2.000000 — writes nothing at all:
+    // no fs::write, so neither content nor modification time changes.
+    if drop_changes_nothing(items_dir, dragged_id, status, &writes) {
+        return Ok(dragged_order);
+    }
+
     write_status_and_order(&dragged_path, status, dragged_order)?;
 
     // Files that cannot be parsed are never written, so they are skipped.
@@ -875,6 +895,18 @@ pub fn apply_drop(
     write_orders(items_dir, &others, dragged_id, column_tickets)?;
 
     Ok(dragged_order)
+}
+
+/// True when every file a drop would write already holds exactly those values:
+/// the dragged ticket's status, and each written order compared numerically.
+/// Reads only, so a no-op leaves content and mtime untouched.
+fn drop_changes_nothing(items_dir: &Path, dragged_id: &str, status: &str, writes: &[(String, f64)]) -> bool {
+    writes.iter().all(|(id, order)| {
+        match parse_ticket(&items_dir.join(format!("{}.md", id))) {
+            Some(t) => (id != dragged_id || t.frontmatter.status == status) && t.frontmatter.order == Some(*order),
+            None => false,
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1199,6 +1231,117 @@ mod tests {
         let col = column(&dir, "READY");
         assert!(apply_drop(&dir, "A-999", "", "READY", &col).is_err());
         assert_eq!(order_of(&dir, "A-001"), Some(1.0));
+    }
+
+    // --- SB-023: a drop at or near the card's own position ---------------------
+
+    /// Write the listed tickets into one column and load them back in display order.
+    fn column_of(dir: &Path, status: &str, ids_orders: &[(&str, &str)]) -> Vec<Ticket> {
+        for (id, order) in ids_orders {
+            write_ordered(dir, id, status, Some(order));
+        }
+        column(dir, status)
+    }
+
+    /// (file name, content, modification time) of every file in `dir`, sorted by name.
+    fn snapshot(dir: &Path) -> Vec<(String, String, std::time::SystemTime)> {
+        let mut v: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let p = e.unwrap().path();
+                let meta = fs::metadata(&p).unwrap();
+                (
+                    p.file_name().unwrap().to_string_lossy().to_string(),
+                    fs::read_to_string(&p).unwrap(),
+                    meta.modified().unwrap(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn place_in_column_stays_put_for_the_board_after_ids() {
+        // The board emits, for the slots own / just above / just below the
+        // dragged card, the id of the card above it ("" for the top card); the
+        // card's own id is also accepted as "stay".
+        let dir = temp_dir("sb023-place");
+        let col = column_of(&dir, "OPEN", &[("A-1", "1.0"), ("A-2", "2.0"), ("A-3", "3.0"), ("A-4", "4.0")]);
+
+        // Middle card.
+        for after in ["A-1", "A-2"] {
+            assert_eq!(place_in_column(after, "A-2", &col), vec![("A-2".to_string(), 2.0)], "after={:?}", after);
+        }
+        // Top card.
+        for after in ["", "A-1"] {
+            assert_eq!(place_in_column(after, "A-1", &col), vec![("A-1".to_string(), 1.0)], "after={:?}", after);
+        }
+        // Bottom card.
+        for after in ["A-3", "A-4"] {
+            assert_eq!(place_in_column(after, "A-4", &col), vec![("A-4".to_string(), 4.0)], "after={:?}", after);
+        }
+        // A genuinely unknown id still means the bottom.
+        assert_eq!(place_in_column("ZZ-9", "A-1", &col), vec![("A-1".to_string(), 5.0)]);
+    }
+
+    #[test]
+    fn a_drop_that_changes_nothing_writes_no_file() {
+        let dir = temp_dir("sb023-noop");
+        let col = column_of(&dir, "READY", &[("A-1", "1.0"), ("A-2", "2.0"), ("A-3", "3.0"), ("A-4", "4.0")]);
+        let before = snapshot(&dir);
+
+        // Own slot, just above and just below of the middle card: after "A-1".
+        assert_eq!(apply_drop(&dir, "A-2", "A-1", "READY", &col).unwrap(), 2.0);
+        // Its own id as after-id stays too.
+        assert_eq!(apply_drop(&dir, "A-2", "A-2", "READY", &col).unwrap(), 2.0);
+        // First slot (top card) and last slot (bottom card).
+        assert_eq!(apply_drop(&dir, "A-1", "", "READY", &col).unwrap(), 1.0);
+        assert_eq!(apply_drop(&dir, "A-1", "A-1", "READY", &col).unwrap(), 1.0);
+        assert_eq!(apply_drop(&dir, "A-4", "A-3", "READY", &col).unwrap(), 4.0);
+        assert_eq!(apply_drop(&dir, "A-4", "A-4", "READY", &col).unwrap(), 4.0);
+
+        assert_eq!(snapshot(&dir), before, "no file's content and no mtime changed");
+    }
+
+    #[test]
+    fn a_no_op_drop_in_a_single_card_column_writes_nothing() {
+        let dir = temp_dir("sb023-single");
+        let col = column_of(&dir, "OPEN", &[("A-1", "1.0")]);
+        let before = snapshot(&dir);
+        assert_eq!(apply_drop(&dir, "A-1", "", "OPEN", &col).unwrap(), 1.0);
+        assert_eq!(apply_drop(&dir, "A-1", "A-1", "OPEN", &col).unwrap(), 1.0);
+        assert_eq!(snapshot(&dir), before);
+    }
+
+    #[test]
+    fn a_drop_further_away_still_reorders_and_writes() {
+        let dir = temp_dir("sb023-far");
+        let col = column_of(&dir, "READY", &[("A-1", "1.0"), ("A-2", "2.0"), ("A-3", "3.0"), ("A-4", "4.0")]);
+        let before = snapshot(&dir);
+
+        let order = apply_drop(&dir, "A-1", "A-3", "READY", &col).unwrap();
+        assert_eq!(order, 3.5);
+        assert_eq!(ids(&column(&dir, "READY")), vec!["A-2", "A-3", "A-1", "A-4"]);
+        assert_ne!(snapshot(&dir), before, "a real move rewrites the file");
+    }
+
+    #[test]
+    fn a_cross_column_drop_is_unaffected_by_the_stay_rule() {
+        let dir = temp_dir("sb023-cross");
+        write_ordered(&dir, "A-1", "READY", Some("1.0"));
+        write_ordered(&dir, "A-2", "READY", Some("2.0"));
+        write_ordered(&dir, "B-1", "OPEN", Some("1.0"));
+        let ready = column(&dir, "READY");
+        let before = snapshot(&dir);
+
+        // The target column has no B-1: an after-id that is not in it still
+        // means what it means, and the status change is written.
+        let order = apply_drop(&dir, "B-1", "A-1", "READY", &ready).unwrap();
+        assert_eq!(order, 1.5);
+        assert_eq!(order_of(&dir, "B-1"), Some(1.5));
+        assert_eq!(parse_ticket(&dir.join("B-1.md")).unwrap().frontmatter.status, "READY");
+        assert_ne!(snapshot(&dir), before);
     }
 
     fn template_file(dir: &Path) -> std::path::PathBuf {
