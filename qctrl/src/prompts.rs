@@ -20,6 +20,7 @@ pub struct DialogPrompts;
 
 impl RootPrompts for DialogPrompts {
     fn pick_folder(&mut self) -> PickOutcome {
+        activate_app_for_dialog();
         // `rfd` returns None for a cancel and for a dialog that could not be
         // shown, and cannot tell them apart (ADR-0004), so both are Cancelled.
         match rfd::FileDialog::new().set_title(PICKER_TITLE).pick_folder() {
@@ -39,6 +40,42 @@ impl RootPrompts for DialogPrompts {
         }
     }
 }
+
+/// macOS: make Q-CTRL the active app before the first native dialog.
+///
+/// A bare binary (no .app bundle) starts with the Prohibited activation
+/// policy and is never the active app, and `rfd` only switches the policy to
+/// Accessory; it never activates the app. Without this the dialog opens but
+/// ignores clicks until its title bar is clicked. A Prohibited policy is set
+/// to Accessory (no Dock icon) first, then the app is activated. Because the
+/// policy is no longer Prohibited, `rfd`'s own policy switch leaves it alone.
+/// Must run on the main thread; does nothing on any other thread.
+#[cfg(target_os = "macos")]
+fn activate_app_for_dialog() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    // Only a Prohibited app is switched, like `rfd` does. On the second dialog
+    // (after the message window) the policy is already Regular, set by Slint's
+    // window system, and must not be lowered to Accessory.
+    if app.activationPolicy() == NSApplicationActivationPolicy::Prohibited {
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    }
+    // `activate()` only exists on macOS 14 and later, and the binary is built
+    // for older macOS versions too (the Rust default target), so it would
+    // fail with an unrecognised selector there. `activateIgnoringOtherApps`
+    // exists everywhere and behaves like `activate()` on macOS 14+.
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+}
+
+/// Other platforms: nothing to do.
+#[cfg(not(target_os = "macos"))]
+fn activate_app_for_dialog() {}
 
 /// Show the message window and run its own event loop until the user picks
 /// "Choose another folder" or "Quit". Closing the window counts as Quit.
