@@ -1060,7 +1060,7 @@ export component AppWindow inherits Window {
     callback board-focus-changed();
     private property <length> ms-scroll-x: 0px;
     in-out property <int> ms-hover-index: -1; // in-out so the drag tests can read it
-    private property <bool> confirm-close-visible: false;
+    in-out property <bool> confirm-close-visible: false; // in-out so a reload can wait for it (SB-028)
     private property <string> confirm-close-name: "";
     callback move-to-milestone(string, string);
     callback close-milestone(string);

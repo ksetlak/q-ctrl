@@ -1,7 +1,8 @@
 //! Drag tests for the milestones view (SB-012), the Enter key in the New
 //! Backlog Item dialog (SB-034), the drag-threshold click-vs-drag behaviour
 //! (SB-016), horizontal edge auto-scroll while dragging (SB-022), and broken
-//! YAML ticket visibility (SB-035), run against Slint's testing backend with a
+//! YAML ticket visibility (SB-035), and the reload after changes made outside the
+//! app (SB-028), run against Slint's testing backend with a
 //! fake window and fake pointer events.
 //!
 //! They live in one test function because the testing backend can only be
@@ -166,6 +167,7 @@ fn dragging_in_the_milestones_view() {
     auto_scroll_board(&app);
     auto_scroll_milestones(&app);
     board_broken_and_unreadable(&app);
+    board_outside_reload(&app);
 }
 
 fn board_ticket(id: &str, status: &str, milestone: Option<&str>) -> crate::ticket::Ticket {
@@ -1204,4 +1206,102 @@ fn board_broken_and_unreadable(app: &AppWindow) {
     assert!(app.get_repair_visible());
     app.set_repair_visible(false);
     assert!(!app.get_repair_visible());
+}
+
+fn ready_ids(app: &AppWindow) -> Vec<String> {
+    use slint::Model;
+    let model = app.get_tickets_ready();
+    (0..model.row_count()).map(|i| model.row_data(i).unwrap().id.to_string()).collect()
+}
+
+/// A change made outside the app reaches the board; an unchanged read repaints
+/// nothing; and while a card is pressed or dragged or a dialog is open the reload
+/// waits and is applied afterwards (SB-028).
+fn board_outside_reload(app: &AppWindow) {
+    const TICKET: &str = "---\nid: T-1\ntitle: One\nstatus: READY\ntype: feature\npriority: must\nmilestone: M1\ndependencies: []\n---\nBody\n";
+    let ticket = |id: &str, status: &str| TICKET.replace("T-1", id).replace("READY", status);
+
+    app.set_view(0);
+    app.set_board_all(true);
+    let root = std::env::temp_dir().join(format!("qctrl-ui-outside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let items = root.join("backlog").join("items");
+    std::fs::create_dir_all(&items).unwrap();
+    let milestones = root.join("backlog").join("milestones.yaml");
+    std::fs::write(items.join("T-1.md"), ticket("T-1", "READY")).unwrap();
+
+    let tickets: Arc<Mutex<Vec<Ticket>>> = Arc::new(Mutex::new(Vec::new()));
+    reload(app, &items, &tickets, &milestones);
+    assert_eq!(ready_ids(app), ["T-1"]);
+    let ctx = OutsideReload {
+        app: app.as_weak(),
+        items_dir: items.clone(),
+        milestones_path: milestones.clone(),
+        tickets: tickets.clone(),
+    };
+
+    // A ticket edited and a ticket added outside the app: one reload shows both.
+    std::fs::write(items.join("T-1.md"), ticket("T-1", "IN_PROGRESS")).unwrap();
+    std::fs::write(items.join("T-2.md"), ticket("T-2", "READY")).unwrap();
+    reload_after_outside_change(ctx.clone());
+    assert_eq!(ready_ids(app), ["T-2"]);
+    assert_eq!(rows(app.get_tickets_in_progress()), 1);
+
+    // Nothing differs from what is shown: the board is not repainted. A marker
+    // model stands in for the board, and it survives.
+    app.set_tickets_ready(slint::ModelRc::new(slint::VecModel::from(Vec::<TicketData>::new())));
+    reload_after_outside_change(ctx.clone());
+    assert!(ready_ids(app).is_empty(), "an unchanged read must not repaint");
+    assert!(!DEFERRED.with(|d| d.get()));
+
+    // A ticket removed from items/ disappears.
+    std::fs::remove_file(items.join("T-2.md")).unwrap();
+    reload_after_outside_change(ctx.clone());
+    assert!(ready_ids(app).is_empty());
+    assert_eq!(rows(app.get_tickets_in_progress()), 1);
+    app.set_tickets_ready(slint::ModelRc::new(slint::VecModel::from(Vec::<TicketData>::new())));
+    std::fs::write(items.join("T-2.md"), ticket("T-2", "READY")).unwrap();
+    reload_after_outside_change(ctx.clone());
+    assert_eq!(ready_ids(app), ["T-2"]);
+
+    // The milestone file: closing M1 outside the app updates the milestones view.
+    use slint::Model;
+    assert_eq!(app.get_milestones().row_count(), 1);
+    assert!(!app.get_milestones().row_data(0).unwrap().closed);
+    std::fs::write(&milestones, "milestones:\n  - name: \"M1\"\n    closed: true\n").unwrap();
+    reload_after_outside_change(ctx.clone());
+    assert!(app.get_milestones().row_data(0).unwrap().closed);
+
+    // While the user is busy the reload waits. It is applied once they are done,
+    // however many changes came in the meantime.
+    let busy_states: [(&str, Box<dyn Fn(&AppWindow, bool)>); 5] = [
+        ("dragging", Box::new(|a, on| a.set_drag_id(if on { "T-2".into() } else { "".into() }))),
+        ("pressing a card", Box::new(|a, on| a.set_press_id(if on { "T-2".into() } else { "".into() }))),
+        ("dialog open", Box::new(|a, on| a.set_dialog_visible(on))),
+        ("repair question open", Box::new(|a, on| a.set_repair_visible(on))),
+        ("close-milestone question open", Box::new(|a, on| a.set_confirm_close_visible(on))),
+    ];
+    for (name, set_busy) in busy_states.iter() {
+        std::fs::write(items.join("T-2.md"), ticket("T-2", "READY")).unwrap();
+        std::fs::remove_file(items.join("T-3.md")).ok();
+        reload_after_outside_change(ctx.clone());
+        assert_eq!(ready_ids(app), ["T-2"], "{name}: start from a settled board");
+
+        set_busy(app, true);
+        std::fs::write(items.join("T-3.md"), ticket("T-3", "READY")).unwrap();
+        reload_after_outside_change(ctx.clone());
+        assert_eq!(ready_ids(app), ["T-2"], "{name}: the board is untouched while busy");
+        assert!(DEFERRED.with(|d| d.get()), "{name}: the reload is waiting");
+        std::fs::write(items.join("T-3.md"), ticket("T-3", "OPEN")).unwrap();
+        reload_after_outside_change(ctx.clone());
+        ticks(40); // 640 ms: the recheck runs more than once and finds the user still busy
+        assert_eq!(ready_ids(app), ["T-2"], "{name}: still waiting");
+
+        set_busy(app, false);
+        ticks(20);
+        assert_eq!(rows(app.get_tickets_open()), 1, "{name}: applied after the interaction, with the latest files");
+        assert!(!DEFERRED.with(|d| d.get()), "{name}: nothing waits any more");
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
 }

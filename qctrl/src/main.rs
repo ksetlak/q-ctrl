@@ -2,19 +2,23 @@ mod milestones;
 mod prompts;
 mod root;
 mod ticket;
+mod watch;
 #[cfg(test)]
 mod ui_tests;
 
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use prompts::DialogPrompts;
 use root::{open_debug_log, resolve_root, working_dir, RootOutcome};
 use ticket::{
-    apply_drop, apply_status_change, create_ticket_in_column_with, format_comma_list, load_all,
+    apply_drop, apply_status_change, create_ticket_in_column_with, format_comma_list,
     load_template_seed, next_ticket_id, parse_comma_list, private_ticket_exists, repair_title,
     ticket_id_is_safe, unknown_dependency_ids, write_fields, EditFields, NewTicketText, Ticket,
     UnreadableFile,
 };
 use log::{debug, info, warn};
+use watch::Snapshot;
 
 slint::include_modules!();
 
@@ -84,18 +88,104 @@ fn offer_repair(app: &AppWindow, pending: &Mutex<Option<PendingAction>>, ticket:
     app.set_repair_visible(true);
 }
 
+thread_local! {
+    /// What the board shows right now. Only the UI thread reads or writes it.
+    /// Comparing a fresh read against it is how a reload after an outside change
+    /// is told apart from the echo of the app's own write (SB-028).
+    static SHOWN: RefCell<Option<Snapshot>> = const { RefCell::new(None) };
+    /// True while a reload waits for a drag or a dialog to finish.
+    static DEFERRED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Put a freshly read snapshot on the board and remember it as what is shown.
+fn show(
+    app: &AppWindow,
+    snapshot: Snapshot,
+    tickets: &Mutex<Vec<Ticket>>,
+    milestones_path: &std::path::Path,
+) {
+    *tickets.lock().unwrap() = snapshot.tickets.clone();
+    app.set_unreadable_files(unreadable_model(&snapshot.unreadable));
+    populate_board(app, &tickets.lock().unwrap(), milestones_path);
+    SHOWN.with(|s| *s.borrow_mut() = Some(snapshot));
+}
+
 /// Load the items folder again, keep the tickets, show the board and the list
-/// of unreadable files.
+/// of unreadable files. Always repaints: this is the reload after the app's own
+/// actions.
 fn reload(
     app: &AppWindow,
     items_dir: &std::path::Path,
     tickets: &Mutex<Vec<Ticket>>,
     milestones_path: &std::path::Path,
 ) {
-    let loaded = load_all(items_dir);
-    *tickets.lock().unwrap() = loaded.tickets;
-    app.set_unreadable_files(unreadable_model(&loaded.unreadable));
-    populate_board(app, &tickets.lock().unwrap(), milestones_path);
+    let snapshot = Snapshot::read(items_dir, milestones_path);
+    show(app, snapshot, tickets, milestones_path);
+}
+
+/// Reload after a change made outside the app: repaint only when the files now
+/// differ from what the board shows. Returns whether it repainted.
+fn reload_if_changed(
+    app: &AppWindow,
+    items_dir: &std::path::Path,
+    tickets: &Mutex<Vec<Ticket>>,
+    milestones_path: &std::path::Path,
+) -> bool {
+    let snapshot = Snapshot::read(items_dir, milestones_path);
+    let changed = SHOWN.with(|s| watch::needs_repaint(s.borrow().as_ref(), &snapshot));
+    if changed {
+        info!("Files changed outside the app, reloading the board");
+        show(app, snapshot, tickets, milestones_path);
+    } else {
+        debug!("Files changed, but the board already shows them");
+    }
+    changed
+}
+
+/// True while the user is in the middle of something a reload must not disturb:
+/// a card is pressed or dragged, or a dialog or question is open.
+fn user_is_busy(app: &AppWindow) -> bool {
+    !app.get_drag_id().is_empty()
+        || !app.get_press_id().is_empty()
+        || app.get_dialog_visible()
+        || app.get_repair_visible()
+        || app.get_confirm_close_visible()
+}
+
+/// How often a deferred reload checks whether the user is done.
+const RECHECK_EVERY: Duration = Duration::from_millis(250);
+
+/// Everything a reload after an outside change needs. It travels from the
+/// watcher thread to the UI thread, so it holds only thread-safe handles.
+#[derive(Clone)]
+struct OutsideReload {
+    app: slint::Weak<AppWindow>,
+    items_dir: std::path::PathBuf,
+    milestones_path: std::path::PathBuf,
+    tickets: Arc<Mutex<Vec<Ticket>>>,
+}
+
+/// Reload now, or, if the user is dragging or has a dialog open, as soon as
+/// they are done. Runs on the UI thread. Several changes that arrive while one
+/// reload is waiting share it: the reload reads the files when it runs.
+fn reload_after_outside_change(ctx: OutsideReload) {
+    if DEFERRED.with(|d| d.get()) {
+        return;
+    }
+    try_outside_reload(ctx);
+}
+
+fn try_outside_reload(ctx: OutsideReload) {
+    let Some(app) = ctx.app.upgrade() else { return };
+    if user_is_busy(&app) {
+        if !DEFERRED.with(|d| d.replace(true)) {
+            info!("Files changed while you are busy with a drag or a dialog; reloading when you are done");
+        }
+        slint::Timer::single_shot(RECHECK_EVERY, move || try_outside_reload(ctx));
+        return;
+    }
+    DEFERRED.with(|d| d.set(false));
+    reload_if_changed(&app, &ctx.items_dir, &ctx.tickets, &ctx.milestones_path);
 }
 
 fn unreadable_model(files: &[UnreadableFile]) -> slint::ModelRc<UnreadableData> {
@@ -661,6 +751,7 @@ fn main() {
     // --- Milestones: close and reopen ---
     {
         let app_weak = app.as_weak();
+        let items_dir_c = items_dir.clone();
         let tickets_c = tickets.clone();
         let milestones_path_c = milestones_path.clone();
         app.on_close_milestone(move |name| {
@@ -685,7 +776,7 @@ fn main() {
             match milestones::write_file(&milestones_path_c, &entries) {
                 Ok(()) => {
                     info!("Closed milestone {:?}", name);
-                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
+                    reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
                 }
                 Err(e) => warn!("Close failed: {}", e),
             }
@@ -693,6 +784,7 @@ fn main() {
     }
     {
         let app_weak = app.as_weak();
+        let items_dir_c = items_dir.clone();
         let tickets_c = tickets.clone();
         let milestones_path_c = milestones_path.clone();
         app.on_reopen_milestone(move |name| {
@@ -712,7 +804,7 @@ fn main() {
             match milestones::write_file(&milestones_path_c, &entries) {
                 Ok(()) => {
                     info!("Reopened milestone {:?}", name);
-                    populate_board(&app, &tickets_c.lock().unwrap(), &milestones_path_c);
+                    reload(&app, &items_dir_c, &tickets_c, &milestones_path_c);
                 }
                 Err(e) => warn!("Reopen failed: {}", e),
             }
@@ -947,5 +1039,28 @@ fn main() {
         });
     }
 
+    // --- Outside changes: watch the ticket files and the milestone file ---
+    let outside = OutsideReload {
+        app: app.as_weak(),
+        items_dir: items_dir.clone(),
+        milestones_path: milestones_path.clone(),
+        tickets: tickets.clone(),
+    };
+    // Kept until the window closes; dropping it stops the watcher.
+    let watching = watch::start(&items_dir, &milestones_path, watch::Timing::default(), move || {
+        // Runs on the watcher's thread. The reload itself must run on the UI thread.
+        let ctx = outside.clone();
+        if slint::invoke_from_event_loop(move || reload_after_outside_change(ctx)).is_err() {
+            debug!("The window is gone; ignoring a file change");
+        }
+    });
+    match watching.mechanism {
+        watch::Mechanism::Events => info!("Board refreshes from file system events"),
+        watch::Mechanism::Polling => {
+            warn!("Board refreshes by checking the files every {:?}", watch::POLL_INTERVAL)
+        }
+    }
+
     app.run().expect("Failed to run application");
+    drop(watching);
 }

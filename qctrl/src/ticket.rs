@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct TicketReferences {
     #[serde(default)]
     pub adrs: Vec<String>,
@@ -13,7 +13,7 @@ pub struct TicketReferences {
     pub docs: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct TicketFrontmatter {
     pub id: String,
     pub title: String,
@@ -31,7 +31,7 @@ pub struct TicketFrontmatter {
     pub references: TicketReferences,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ticket {
     pub frontmatter: TicketFrontmatter,
     pub body: String,
@@ -57,7 +57,7 @@ impl Ticket {
 
 /// A `.md` file in the items folder that could not be shown as a ticket at all:
 /// no frontmatter, or an `id` or `status` that cannot be read.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UnreadableFile {
     pub path: PathBuf,
     pub name: String,

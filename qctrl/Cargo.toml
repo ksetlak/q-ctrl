@@ -16,6 +16,9 @@ env_logger = "0.11"
 log = "0.4"
 # Native folder dialog. Default features only; the gtk3 feature must stay off (ADR-0004).
 rfd = "0.18"
+# Filesystem watching (SB-028, ADR-0003). Default features only: FSEvents on macOS,
+# inotify on Linux. Neither needs a system library.
+notify = "9"
 
 [build-dependencies]
 slint-build = "1"
