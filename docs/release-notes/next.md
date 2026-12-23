@@ -19,6 +19,7 @@ Write for people who download the binary: one plain sentence per item, no intern
 - Dropping a card on or next to its own slot leaves it where it is, and a true no-op does not rewrite ticket files. <!-- SB-023 -->
 - Ticket titles with quotes and other special characters are stored as valid YAML; a file that still cannot be parsed stays visible and flagged. <!-- SB-035 -->
 - The default window opens wide enough to show all seven board columns. <!-- SB-013 -->
+- The board follows the files: when an agent, a script, or an editor changes, adds, or removes a ticket file, or changes `backlog/milestones.yaml`, the board updates within about 2 seconds, with no restart. If you are dragging a card or have a dialog open, the update waits until you are done. <!-- SB-028 -->
 
 ## Known limits
 

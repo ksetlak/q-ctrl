@@ -81,7 +81,7 @@ None. Two were settled by the operator on 2026-12-05:
 ## Related Decisions
 
 - ADR-0001: App stack. It names Slint and the single-binary approach this feature stays within.
-- ADR-0003: Filesystem watching strategy. It needs a second watch for this file.
+- ADR-0003: Filesystem watching strategy. It has a second watch for this file (SB-028).
 - SB-012: the ticket that implements this.
 - SB-028, SB-042, SB-043: file watching, the warning for a not-done ticket in a closed milestone, and editing milestones in the app.
 

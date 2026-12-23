@@ -10,7 +10,7 @@ Q-CTRL reads your backlog directly from Markdown files on disk, lets you drag ca
 
 ## What it does
 
-- Reads all tickets from `backlog/items/*.md` at launch
+- Reads all tickets from `backlog/items/*.md` at launch, and shows changes made outside the app (by an agent, a script, or an editor) within about 2 seconds, without a restart. The same goes for `backlog/milestones.yaml`. A refresh that arrives while you drag a card or have a dialog open waits until you are done
 - Displays them on a 7-column Kanban board: **OPEN → READY → ON-HOLD → IN PROGRESS → AWAITING OPERATOR → CANCELED → DONE**
 - Drag cards between columns to change status, or pick a status in the shared ticket dialog
 - Drag cards within a column to reorder them

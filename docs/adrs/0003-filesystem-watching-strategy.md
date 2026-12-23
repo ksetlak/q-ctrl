@@ -20,17 +20,17 @@ Constraints:
 
 ## Decision
 
-Watch the `backlog/items/` directory (non-recursive) with the `notify` crate's recommended watcher. Coalesce events in the app with a quiet window of about 300 ms, then reload on Slint's event loop thread. If the watcher can't start, fall back to polling the directory every 2 seconds.
+Watch the `backlog/items/` directory (non-recursive) and `backlog/milestones.yaml` with the `notify` crate's recommended watcher. Coalesce events in the app with a quiet window of about 300 ms, then reload on Slint's event loop thread. If the watcher can't start, fall back to polling the same files every 2 seconds.
 
 Details:
 
-1. **Watch the directory, not individual files.** Rename-based saves replace the file, which would orphan a per-file watch.
+1. **Watch the directory, not individual files.** Rename-based saves replace the file, which would orphan a per-file watch. The watcher covers `backlog/items/`. A second, non-recursive watch on `backlog/` covers `backlog/milestones.yaml` (ADR-0005), which sits outside `items/`. Events from that watch are filtered to that one file, and events from the `items/` watch to `.md` files directly in it. Reads (access events on Linux) are ignored, so the app's own reload can't start a loop.
 2. **Debounce in the app.** A watcher thread sends events over a channel. After the first event, wait until 300 ms pass with no new event, then trigger one reload. A burst of changes produces one refresh.
 3. **Hand off to the UI thread.** The reload runs `load_tickets` and repopulates the board via `slint::invoke_from_event_loop`.
-4. **No tracking of the app's own writes.** The reload is idempotent. Compare the freshly loaded tickets with the current in-memory set and skip the repaint if nothing differs. This avoids loops without a list of "paths we just wrote".
-5. **Defer during interaction.** While a drag or the edit dialog is active, record that a reload is pending and apply it when the interaction ends.
-6. **Tolerate partial files.** A file that fails to parse is logged and keeps its previous card, and the next event retries.
-7. **Fallback polling.** Every 2 seconds, fingerprint the directory (name, size, modified time per file). A change triggers the same reload path.
+4. **No tracking of the app's own writes.** The reload is idempotent. Compare what was just read (tickets, unreadable files, and the milestone list) with what the board shows, and skip the repaint if nothing differs. After an own write the app reloads at once and remembers what it showed, so the watcher's reload a moment later finds nothing new. This avoids loops without a list of "paths we just wrote".
+5. **Defer during interaction.** While a card is pressed or dragged, or a dialog or confirmation question is open, record that a reload is pending and apply it when the interaction ends. The pending reload checks every 250 ms and reads the files when it runs, so changes that arrive in the meantime share it.
+6. **Tolerate partial files.** A file that fails to parse is logged and shown the way SB-035 shows it (flagged on its card, or listed as unreadable), not dropped. The next event reads it again. A malformed `milestones.yaml` is logged once and treated as missing (ADR-0005).
+7. **Fallback polling.** Every 2 seconds, fingerprint the `.md` files in `backlog/items/` and `backlog/milestones.yaml` (name, size, modified time per file). A change triggers the same debounce and reload path. The active mechanism is logged at startup.
 
 ## Alternatives Considered
 
@@ -52,7 +52,7 @@ Details:
 
 ### Negative
 
-- A new dependency (`notify`). Unverified: it uses FSEvents on macOS and inotify on Linux, which should need no extra system library. Confirm against the dependency rule in `AGENTS.md` when building.
+- A new dependency (`notify`), with the packages it brings along (`inotify`, `kqueue`, `mio`, and a newer `libc`). It uses FSEvents on macOS and inotify on Linux, through system calls and system frameworks, so it needs no extra system library. The Linux release build's check of required libraries (ADR-0004) has to stay as it is.
 - Threading between the watcher and Slint's event loop.
 - Edge cases are inherent to file watching: coalesced events on macOS, inotify watch limits on Linux, and network or synced folders that deliver events late or not at all.
 - An edit dialog left open while the file changes elsewhere can end in a last-write-wins overwrite.
@@ -67,7 +67,7 @@ Details:
 
 - Should the open edit dialog warn when its ticket changed on disk, or keep last-write-wins?
 - Is the polling fallback worth its code, or should a watcher failure just mean "refresh after your own actions only"?
-- Do we watch `backlog/archive/`? Only once an archive view exists.
+- Do we watch `backlog/archive/`? Only once an archive view exists (SB-041).
 - Do we add a manual refresh shortcut alongside?
 
 ## Related Decisions
@@ -85,3 +85,4 @@ Details:
 |------|--------|--------|---------|
 | 2026-11-27 | Krzysiek (draft prepared with AI assistance) | Initial draft | 1.0 |
 | 2026-12-04 | Krzysiek (draft prepared with AI assistance) | Corrected the "no system libraries" constraint to point to ADR-0004's supported range. Removed the claim that ADR-0001 reserved this ADR, which ADR-0001 doesn't say. The decision is unchanged. | 1.1 |
+| 2026-12-23 | Krzysiek (draft prepared with AI assistance) | SB-028: decision 1 also covers `backlog/milestones.yaml`, with a second, non-recursive watch on `backlog/`, as ADR-0005 asks. Decision 4 compares unreadable files and the milestone list too. Decision 5 says what counts as an interaction. Decision 6 now matches SB-035: a file that fails to parse stays visible instead of keeping its old card. Decision 7 fingerprints the milestone file too. The `notify` dependency is confirmed to need no extra system library. | 1.2 |
